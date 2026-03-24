@@ -156,6 +156,9 @@ importers:
 
   packages/config:
     devDependencies:
+      '@types/node':
+        specifier: ^22.10.0
+        version: 22.19.15
       '@vitest/coverage-v8':
         specifier: ^2.1.0
         version: 2.1.9(vitest@2.1.9(@types/node@22.19.15)(jsdom@25.0.1))
@@ -184,6 +187,9 @@ importers:
         specifier: workspace:*
         version: link:../protocol
     devDependencies:
+      '@types/node':
+        specifier: ^22.10.0
+        version: 22.19.15
       '@vitest/coverage-v8':
         specifier: ^2.1.0
         version: 2.1.9(vitest@2.1.9(@types/node@22.19.15)(jsdom@25.0.1))
