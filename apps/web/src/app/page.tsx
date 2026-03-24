@@ -73,11 +73,11 @@ export default async function DashboardPage() {
   const [apiHealthy, nodes, tasks] = await Promise.all([
     checkApiHealth(),
     fetchNodes().catch(() => []),
-    fetchTasks({ limit: 200 }).catch(() => []),
+    fetchTasks({ limit: 200 }).catch(() => ({ tasks: [], total: 0, limit: 200, offset: 0 })),
   ]);
 
   const onlineNodes = nodes.filter((n) => n.status === "online").length;
-  const activeTasks = tasks.filter(
+  const activeTasks = tasks.tasks.filter(
     (t) => t.status === "pending" || t.status === "executing"
   ).length;
 
@@ -130,7 +130,7 @@ export default async function DashboardPage() {
         <StatCard label="Enrolled Nodes" value={nodes.length} href="/nodes" />
         <StatCard label="Online" value={onlineNodes} href="/nodes" />
         <StatCard label="Active Tasks" value={activeTasks} href="/tasks" />
-        <StatCard label="Total Tasks" value={tasks.length} href="/tasks" />
+        <StatCard label="Total Tasks" value={tasks.total} href="/tasks" />
         <StatCard label="Approvals" value="→" href="/approvals" />
         <StatCard label="Protocol" value={PROTOCOL_VERSION} />
       </div>

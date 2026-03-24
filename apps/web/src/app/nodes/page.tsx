@@ -23,13 +23,13 @@ import { NodeStatus } from "@agentlink/protocol";
 
 function statusColor(status: NodeStatus): string {
   switch (status) {
-    case NodeStatus.online:
+    case NodeStatus.Online:
       return "#22c55e"; // green
-    case NodeStatus.offline:
+    case NodeStatus.Offline:
       return "#6b7280"; // gray
-    case NodeStatus.degraded:
+    case NodeStatus.Degraded:
       return "#f59e0b"; // amber
-    case NodeStatus.enrolling:
+    case NodeStatus.Enrolling:
       return "#3b82f6"; // blue
     default:
       return "#6b7280";

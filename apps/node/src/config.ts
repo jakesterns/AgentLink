@@ -62,6 +62,14 @@ export interface ResolvedNodeConfig extends NodeConfig {
   liveDispatchEnabled: boolean;
 
   /**
+   * Adapter type strings to load at startup.
+   * Corresponds to RuntimeType enum values: "openclaw", "generic_rest", etc.
+   * Override with INSTALLED_ADAPTERS env var (comma-separated).
+   * Default: [] (no adapters).
+   */
+  installedAdapters: string[];
+
+  /**
    * How often (ms) the discovery scheduler reruns adapter.discoverAgents()
    * to check for inventory changes. (M11)
    * Default: 120000 (2 min). Override with DISCOVERY_INTERVAL_MS env var.
@@ -96,8 +104,14 @@ export function getNodeConfig(): ResolvedNodeConfig {
   // Derive WS URL from control plane URL (http→ws, https→wss) unless overridden.
   const derivedWsUrl = base.controlPlaneUrl.replace(/^http/, "ws");
 
+  const installedAdaptersRaw = process.env["INSTALLED_ADAPTERS"];
+  const installedAdapters = installedAdaptersRaw
+    ? installedAdaptersRaw.split(",").map((s) => s.trim()).filter(Boolean)
+    : [];
+
   _config = {
     ...base,
+    installedAdapters,
     deviceName: process.env["DEVICE_NAME"] ?? os.hostname(),
     taskPollIntervalMs: taskPollRaw ? parseInt(taskPollRaw, 10) : 15_000,
     maxConcurrentTasks: maxConcurrentRaw ? parseInt(maxConcurrentRaw, 10) : 4,

@@ -26,7 +26,7 @@ interface Props {
 const CANCELLABLE_STATUSES = new Set(["pending", "pending_approval", "executing"]);
 
 export default function TaskActions({ taskId, status }: Props) {
-  const { token, isAuthenticated } = useOperatorSession();
+  const { token, isLoggedIn: isAuthenticated } = useOperatorSession();
 
   const [note, setNote] = useState("");
   const [cancelling, setCancelling] = useState(false);

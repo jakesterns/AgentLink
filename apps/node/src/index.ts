@@ -32,6 +32,7 @@
  */
 
 import { createLogger, nowIso } from "@agentlink/utils";
+import type { Agent } from "@agentlink/protocol";
 import { PROTOCOL_VERSION } from "@agentlink/protocol";
 import { getNodeConfig } from "./config";
 import { loadOrCreateIdentity } from "./identity";

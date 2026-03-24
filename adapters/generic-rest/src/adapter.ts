@@ -268,7 +268,7 @@ export class GenericRestAdapter implements AdapterBase {
         const data = await response.json() as { status?: string };
         const ok = data.status === "ok" || data.status === undefined;
         return {
-          status: ok ? AgentStatus.Available : AgentStatus.Degraded,
+          status: ok ? AgentStatus.Available : AgentStatus.Error,
           detail: data.status ?? "ok",
           checked_at: nowIso(),
         };
