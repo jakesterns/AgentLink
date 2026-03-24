@@ -1,0 +1,16 @@
+# AgentLink pnpm workspace
+#
+# apps/web  — Next.js dashboard (TypeScript)
+# apps/node — local node daemon (TypeScript)
+# packages/ — shared libraries (all TypeScript)
+# adapters/ — runtime adapters (TypeScript)
+#
+# apps/api is Python/FastAPI and is NOT included here.
+# It is managed separately (pip / pyproject.toml) and
+# orchestrated via docker-compose for local development.
+
+packages:
+  - "apps/web"
+  - "apps/node"
+  - "packages/*"
+  - "adapters/*"

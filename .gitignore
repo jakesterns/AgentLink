@@ -1,0 +1,77 @@
+# Dependencies
+node_modules/
+.pnpm-store/
+
+# Build output
+dist/
+build/
+.next/
+out/
+
+# TypeScript cache
+*.tsbuildinfo
+
+# Environment files
+.env
+.env.local
+.env.*.local
+!.env.example
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.venv/
+venv/
+env/
+*.egg-info/
+dist/
+*.egg
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# Local AgentLink runtime state (never commit)
+# ~/.agentlink/ lives outside the repo by design
+# If you place it locally during dev, add it here:
+.agentlink-dev/
+
+# Logs
+logs/
+*.log
+npm-debug.log*
+pnpm-debug.log*
+yarn-debug.log*
+
+# Turbo cache
+.turbo/
+
+# Editor
+.vscode/settings.json
+.idea/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
+
+# Secrets (never commit these)
+*.pem
+*.key
+*.p12
+*.pfx
+secrets/
+credentials/
+
+# Docker
+.docker/
+
+# Test coverage
+coverage/
+.nyc_output/
+htmlcov/
+
+# SQLite (local dev DBs)
+*.db
+*.sqlite
+*.sqlite3

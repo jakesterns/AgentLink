@@ -1,0 +1,28 @@
+{
+  "name": "agentlink",
+  "version": "0.1.0",
+  "private": true,
+  "description": "AgentLink monorepo — secure local-first agent network platform",
+  "engines": {
+    "node": ">=20.0.0",
+    "pnpm": ">=9.0.0"
+  },
+  "scripts": {
+    "build": "turbo run build",
+    "dev": "turbo run dev",
+    "typecheck": "turbo run typecheck",
+    "lint": "turbo run lint",
+    "test": "turbo run test",
+    "coverage": "turbo run coverage",
+    "release:gate": "node scripts/release-gate.js",
+    "validate": "node scripts/release-gate.js",
+    "clean": "turbo run clean && rimraf node_modules",
+    "install:all": "pnpm install"
+  },
+  "devDependencies": {
+    "turbo": "^2.3.3",
+    "typescript": "^5.7.3",
+    "rimraf": "^6.0.1"
+  },
+  "packageManager": "pnpm@9.15.0"
+}

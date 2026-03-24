@@ -1,0 +1,73 @@
+# AgentLink — local development Docker Compose
+#
+# This file orchestrates the full local dev stack:
+#   - postgres:  relational database for the control plane
+#   - redis:     presence, pub/sub, transient queues
+#   - api:       FastAPI control plane (apps/api)
+#
+# The apps/web (Next.js) and apps/node (TS daemon) are run
+# directly via pnpm dev for faster development iteration,
+# not inside containers during local dev.
+#
+# Usage:
+#   docker compose -f docker-compose.dev.yml up
+#   make docker-up
+
+version: "3.9"
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: agentlink-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: agentlink
+      POSTGRES_PASSWORD: agentlink
+      POSTGRES_DB: agentlink_dev
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U agentlink"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    container_name: agentlink-redis
+    restart: unless-stopped
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  api:
+    build:
+      context: .
+      dockerfile: infra/docker/Dockerfile.api
+    container_name: agentlink-api
+    restart: unless-stopped
+    environment:
+      API_ENV: development
+      DATABASE_URL: postgresql://agentlink:agentlink@postgres:5432/agentlink_dev
+      REDIS_URL: redis://redis:6379/0
+      API_SECRET_KEY: dev-secret-change-in-production
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./apps/api:/app
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    # Hot-reload in dev
+    command: uvicorn main:app --reload --host 0.0.0.0 --port 8000
+
+volumes:
+  postgres_data:

@@ -1,0 +1,40 @@
+[build-system]
+requires = ["setuptools>=68.0", "wheel"]
+build-backend = "setuptools.backends.legacy:build"
+
+[project]
+name = "agentlink-api"
+version = "0.1.0"
+description = "AgentLink Control Plane API — FastAPI backend"
+requires-python = ">=3.11"
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]
+# Coverage flags applied to every pytest invocation.
+# --cov=app      measures the FastAPI app package
+# --cov=main     measures the entry-point module
+# term-missing   prints a line-level terminal summary
+# xml            writes coverage.xml for CI artifact upload
+# MVP release threshold (M86): fail if combined coverage drops below 70%.
+# Rationale: all major routers (nodes, agents, tasks, artifacts, audit, health)
+# have dedicated test modules. 70% reflects enforced baseline for the tested
+# surface area; raise toward 80% as edge-case and error-path tests are added.
+addopts = "--cov=app --cov=main --cov-report=term-missing --cov-report=xml:coverage.xml --cov-fail-under=70"
+
+[tool.coverage.run]
+branch = true
+omit = ["tests/*", "*/__pycache__/*"]
+
+[tool.coverage.report]
+show_missing = true
+skip_covered = false
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.mypy]
+python_version = "3.11"
+strict = true
+ignore_missing_imports = true

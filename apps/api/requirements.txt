@@ -1,0 +1,30 @@
+# AgentLink Control Plane API — Python dependencies
+#
+# Install: pip install -r requirements.txt
+# Dev server: uvicorn main:app --reload --host 0.0.0.0 --port 8000
+
+# Web framework
+fastapi==0.115.6
+uvicorn[standard]==0.32.1
+
+# Data validation + settings
+pydantic==2.10.4
+pydantic-settings==2.7.0
+
+# JWT authentication (Milestone 2)
+PyJWT==2.10.1
+
+# Database (Milestone 3)
+sqlalchemy==2.0.36
+alembic==1.14.0
+asyncpg==0.30.0        # async PostgreSQL driver
+aiosqlite==0.20.0      # async SQLite driver (used for tests)
+
+# Redis (Phase 4+)
+# redis[asyncio]==5.2.1
+
+# Dev / test
+httpx==0.28.1           # async HTTP client for testing FastAPI
+pytest==8.3.4
+pytest-asyncio==0.25.0
+pytest-cov==6.0.0       # coverage reporting (--cov flags)

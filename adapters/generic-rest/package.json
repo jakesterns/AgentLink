@@ -1,0 +1,23 @@
+{
+  "name": "@agentlink/adapter-generic-rest",
+  "version": "0.1.0",
+  "description": "AgentLink adapter for any agent-like service reachable over REST",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "files": ["dist"],
+  "scripts": {
+    "build": "tsc",
+    "dev": "tsc --watch",
+    "typecheck": "tsc --noEmit",
+    "clean": "rimraf dist"
+  },
+  "dependencies": {
+    "@agentlink/protocol": "workspace:*",
+    "@agentlink/utils": "workspace:*"
+  },
+  "devDependencies": {
+    "typescript": "^5.7.3",
+    "@types/node": "^22.10.0",
+    "rimraf": "^6.0.1"
+  }
+}
