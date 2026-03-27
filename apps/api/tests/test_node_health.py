@@ -65,10 +65,47 @@ def _task(target_node_id: str, requester_node_id: str, task_type: str = "researc
     }
 
 
-async def _enroll(client: AsyncClient, payload: dict) -> str:
+async def _enroll(client: AsyncClient, payload: dict) -> tuple[str, str]:
+    """Enroll node, publish an agent on it. Returns (node_id, token)."""
     r = await client.post("/nodes/enroll", json=payload)
     assert r.status_code == 201
-    return r.json()["node_id"]
+    token = r.json()["enrollment_token"]
+    node_id = payload["node_id"]
+    agent_id = f"{node_id}-agent"
+    caps = {
+        "capabilities": [],
+        "agents": [
+            {
+                "agent_id": agent_id,
+                "node_id": node_id,
+                "display_name": f"{node_id} Agent",
+                "runtime_type": "generic_rest",
+                "capabilities": [],
+                "input_modes": ["text"],
+                "output_modes": ["text"],
+                "supported_task_categories": ["research"],
+                "requires_approval": False,
+                "status": "available",
+            }
+        ],
+        "published_at": "2026-01-01T00:00:00Z",
+    }
+    cr = await client.post(
+        f"/nodes/{node_id}/capabilities",
+        json=caps,
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert cr.status_code == 200
+    return node_id, token
+
+
+async def _get_op_token(client: AsyncClient) -> str:
+    r = await client.post(
+        "/operator/login",
+        json={"operator_id": "test-operator", "api_key": "dev-operator-key-change-in-production"},
+    )
+    assert r.status_code == 200
+    return r.json()["token"]
 
 
 # ── Tests ─────────────────────────────────────────────────────────────────────
@@ -80,7 +117,7 @@ async def test_health_response_shape(
     node_payload: dict,
 ) -> None:
     """Response includes node_id, targeted, and requested bucket objects."""
-    node_id = await _enroll(async_client, node_payload)
+    node_id, _token = await _enroll(async_client, node_payload)
 
     resp = await async_client.get(f"/nodes/{node_id}/health")
     assert resp.status_code == 200
@@ -99,7 +136,7 @@ async def test_health_zero_counts_for_fresh_node(
     node_payload: dict,
 ) -> None:
     """A node with no tasks returns all-zero bucket counts."""
-    node_id = await _enroll(async_client, node_payload)
+    node_id, _token = await _enroll(async_client, node_payload)
 
     resp = await async_client.get(f"/nodes/{node_id}/health")
     assert resp.status_code == 200
@@ -200,7 +237,7 @@ async def test_health_completed_bucket(
     requester_node_payload: dict,
 ) -> None:
     """Completed tasks are counted in the completed bucket, not active."""
-    await _enroll(async_client, node_payload)
+    _target_node_id, target_token = await _enroll(async_client, node_payload)
     await _enroll(async_client, requester_node_payload)
 
     # Create and claim task, then submit completion
@@ -208,12 +245,14 @@ async def test_health_completed_bucket(
     assert r.status_code == 201
     task_id = r.json()["task_id"]
 
-    await async_client.post(f"/tasks/{task_id}/claim", json={"node_id": "nh-target-node"})
+    node_headers = {"Authorization": f"Bearer {target_token}"}
+    await async_client.post(f"/tasks/{task_id}/claim", headers=node_headers)
     result_payload = {
         "status": "completed",
-        "artifacts": [{"artifact_type": "text", "content": "done", "storage_mode": "inline"}],
+        "artifacts": [],
+        "error": None,
     }
-    r2 = await async_client.post(f"/tasks/{task_id}/result", json=result_payload)
+    r2 = await async_client.post(f"/tasks/{task_id}/result", json=result_payload, headers=node_headers)
     assert r2.status_code == 200
 
     resp = await async_client.get("/nodes/nh-target-node/health")
@@ -231,18 +270,21 @@ async def test_health_failed_bucket_includes_denied(
     requester_node_payload: dict,
 ) -> None:
     """failed bucket counts both failed and denied tasks."""
-    await _enroll(async_client, node_payload)
+    _target_node_id, target_token = await _enroll(async_client, node_payload)
     await _enroll(async_client, requester_node_payload)
 
     # Create + claim + fail one task
     r = await async_client.post("/tasks", json=_task("nh-target-node", "nh-requester-node"))
+    assert r.status_code == 201
     task_id = r.json()["task_id"]
-    await async_client.post(f"/tasks/{task_id}/claim", json={"node_id": "nh-target-node"})
+    node_headers = {"Authorization": f"Bearer {target_token}"}
+    await async_client.post(f"/tasks/{task_id}/claim", headers=node_headers)
     await async_client.post(f"/tasks/{task_id}/result", json={
         "status": "failed",
-        "error": {"code": "ERR", "message": "terminal failure", "failure_class": "terminal"},
+        "error": {"code": "ERR", "message": "terminal failure"},
+        "failure_class": "terminal",
         "artifacts": [],
-    })
+    }, headers=node_headers)
 
     resp = await async_client.get("/nodes/nh-target-node/health")
     assert resp.status_code == 200
@@ -262,17 +304,15 @@ async def test_health_cancelled_bucket(
     await _enroll(async_client, requester_node_payload)
 
     r = await async_client.post("/tasks", json=_task("nh-target-node", "nh-requester-node"))
+    assert r.status_code == 201
     task_id = r.json()["task_id"]
 
     # Operator cancels the queued task
-    op_login = await async_client.post("/operator/login", json={"username": "admin", "password": "secret"})
-    assert op_login.status_code == 200
-    token = op_login.json()["session_token"]
-
+    op_token = await _get_op_token(async_client)
     cancel_resp = await async_client.post(
         f"/tasks/{task_id}/cancel",
         json={"reason": "test cancel"},
-        headers={"Authorization": f"Bearer {token}"},
+        headers={"Authorization": f"Bearer {op_token}"},
     )
     assert cancel_resp.status_code == 200
 
@@ -290,7 +330,7 @@ async def test_health_active_derived_by_subtraction(
     requester_node_payload: dict,
 ) -> None:
     """active = total − awaiting_retry − failed − completed − cancelled (derived, not queried)."""
-    await _enroll(async_client, node_payload)
+    _target_node_id, target_token = await _enroll(async_client, node_payload)
     await _enroll(async_client, requester_node_payload)
 
     # Create 3 tasks, complete 1, leave 2 as pending (active)
@@ -301,11 +341,13 @@ async def test_health_active_derived_by_subtraction(
         task_ids.append(r.json()["task_id"])
 
     # Complete task_ids[0]
-    await async_client.post(f"/tasks/{task_ids[0]}/claim", json={"node_id": "nh-target-node"})
+    node_headers = {"Authorization": f"Bearer {target_token}"}
+    await async_client.post(f"/tasks/{task_ids[0]}/claim", headers=node_headers)
     await async_client.post(f"/tasks/{task_ids[0]}/result", json={
         "status": "completed",
-        "artifacts": [{"artifact_type": "text", "content": "done", "storage_mode": "inline"}],
-    })
+        "artifacts": [],
+        "error": None,
+    }, headers=node_headers)
 
     resp = await async_client.get("/nodes/nh-target-node/health")
     assert resp.status_code == 200

@@ -90,7 +90,7 @@ def gated_caps() -> dict:
 async def enroll(client: AsyncClient, payload: dict, caps: dict) -> str:
     """Enroll node + publish capabilities; returns node JWT."""
     resp = await client.post("/nodes/enroll", json=payload)
-    assert resp.status_code == 200
+    assert resp.status_code == 201
     token = resp.json()["enrollment_token"]
     caps_resp = await client.post(
         f"/nodes/{payload['node_id']}/capabilities",
@@ -197,7 +197,7 @@ async def test_from_dt_excludes_older_events(
     await create_task(client)
 
     future = (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()
-    resp = await client.get(f"/audit/events?from_dt={future}", headers=operator_headers)
+    resp = await client.get("/audit/events", params={"from_dt": future}, headers=operator_headers)
     assert resp.status_code == 200
     assert resp.json()["events"] == []
 
@@ -211,7 +211,7 @@ async def test_to_dt_excludes_newer_events(
     await create_task(client)
 
     past = (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat()
-    resp = await client.get(f"/audit/events?to_dt={past}", headers=operator_headers)
+    resp = await client.get("/audit/events", params={"to_dt": past}, headers=operator_headers)
     assert resp.status_code == 200
     assert resp.json()["events"] == []
 
@@ -227,7 +227,7 @@ async def test_date_range_includes_events_within_window(
     before = (datetime.now(timezone.utc) - timedelta(minutes=5)).isoformat()
     after = (datetime.now(timezone.utc) + timedelta(minutes=5)).isoformat()
     resp = await client.get(
-        f"/audit/events?from_dt={before}&to_dt={after}", headers=operator_headers
+        "/audit/events", params={"from_dt": before, "to_dt": after}, headers=operator_headers
     )
     assert resp.status_code == 200
     assert len(resp.json()["events"]) > 0

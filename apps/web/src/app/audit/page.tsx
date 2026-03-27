@@ -799,7 +799,7 @@ export default function AuditPage() {
       )}
 
       {/* Pagination controls — M79/M80: cursor-based navigation */}
-      {!loading && !error && (canGoPrev(pagination) || canGoNext(nextCursor)) && (
+      {!loading && !error && events.length > 0 && (
         <div style={{ display: "flex", gap: "0.75rem", alignItems: "center", marginTop: "1rem", fontSize: "0.8125rem" }}>
           <button
             onClick={() => setPagination((p) => auditPaginationPrev(p))}

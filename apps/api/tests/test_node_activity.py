@@ -66,9 +66,37 @@ def _task(target_node_id: str, requester_node_id: str, task_type: str = "researc
 
 
 async def _enroll(client: AsyncClient, payload: dict) -> str:
+    """Enroll node and publish an agent on it. Returns node_id."""
     r = await client.post("/nodes/enroll", json=payload)
     assert r.status_code == 201
-    return r.json()["node_id"]
+    token = r.json()["enrollment_token"]
+    node_id = payload["node_id"]
+    agent_id = f"{node_id}-agent"
+    caps = {
+        "capabilities": [],
+        "agents": [
+            {
+                "agent_id": agent_id,
+                "node_id": node_id,
+                "display_name": f"{node_id} Agent",
+                "runtime_type": "generic_rest",
+                "capabilities": [],
+                "input_modes": ["text"],
+                "output_modes": ["text"],
+                "supported_task_categories": ["research", "code_review"],
+                "requires_approval": False,
+                "status": "available",
+            }
+        ],
+        "published_at": "2026-01-01T00:00:00Z",
+    }
+    cr = await client.post(
+        f"/nodes/{node_id}/capabilities",
+        json=caps,
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert cr.status_code == 200
+    return node_id
 
 
 # ── Tests ─────────────────────────────────────────────────────────────────────
@@ -133,7 +161,9 @@ async def test_activity_health_matches_m48_semantics(
     health_resp   = await async_client.get("/nodes/na-target-node/health")
 
     assert activity_resp.status_code == health_resp.status_code == 200
-    assert activity_resp.json()["health"] == health_resp.json()
+    # NodeQueueHealth includes node_id; NodeActivityHealth does not — compare buckets only
+    health_data = {k: v for k, v in health_resp.json().items() if k != "node_id"}
+    assert activity_resp.json()["health"] == health_data
 
 
 @pytest.mark.asyncio

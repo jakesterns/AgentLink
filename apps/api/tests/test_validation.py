@@ -40,7 +40,6 @@ from pydantic import ValidationError
 from httpx import AsyncClient
 from datetime import datetime, timezone
 
-from app.models.task import Task, Artifact, AuditEvent  # noqa: F401 — imported for clarity
 from app.models.task import Task, Artifact, TaskResultRequest
 from app.models.audit import AuditEvent
 from app.models.node import AdapterStatusSummary, AgentStatusSummary
@@ -52,9 +51,6 @@ from app.models.enums import (
 
 NODE_ID = "val-test-node"
 AGENT_ID = "val-agent-001"
-NODE_HEADERS = {"Authorization": f"Bearer {NODE_ID}"}
-OP_TOKEN = "test-operator-token"
-OP_HEADERS = {"Authorization": f"Bearer {OP_TOKEN}"}
 
 _NOW = datetime.now(tz=timezone.utc)
 
@@ -236,9 +232,11 @@ def enroll_payload() -> dict:
     }
 
 
-async def _enroll(client: AsyncClient, enroll_payload: dict) -> None:
+async def _enroll(client: AsyncClient, enroll_payload: dict) -> str:
+    """Enroll node and return its enrollment token."""
     r = await client.post("/nodes/enroll", json=enroll_payload)
-    assert r.status_code == 200
+    assert r.status_code == 201, f"enroll failed: {r.text}"
+    return r.json()["enrollment_token"]
 
 
 def _heartbeat_payload(adapter_last_status: str | None = None, agent_status: str | None = None) -> dict:
@@ -270,11 +268,12 @@ def _heartbeat_payload(adapter_last_status: str | None = None, agent_status: str
 async def test_adapter_status_valid_last_status(
     async_client: AsyncClient, enroll_payload: dict, last_status: str
 ):
-    await _enroll(async_client, enroll_payload)
+    token = await _enroll(async_client, enroll_payload)
+    node_headers = {"Authorization": f"Bearer {token}"}
     r = await async_client.post(
         f"/nodes/{NODE_ID}/heartbeat",
         json=_heartbeat_payload(adapter_last_status=last_status),
-        headers=NODE_HEADERS,
+        headers=node_headers,
     )
     assert r.status_code == 200
 
@@ -283,11 +282,12 @@ async def test_adapter_status_valid_last_status(
 async def test_adapter_status_invalid_last_status_rejected(
     async_client: AsyncClient, enroll_payload: dict
 ):
-    await _enroll(async_client, enroll_payload)
+    token = await _enroll(async_client, enroll_payload)
+    node_headers = {"Authorization": f"Bearer {token}"}
     r = await async_client.post(
         f"/nodes/{NODE_ID}/heartbeat",
         json=_heartbeat_payload(adapter_last_status="degraded"),  # invalid
-        headers=NODE_HEADERS,
+        headers=node_headers,
     )
     assert r.status_code == 422
 
@@ -300,11 +300,12 @@ async def test_adapter_status_invalid_last_status_rejected(
 async def test_agent_status_valid_values(
     async_client: AsyncClient, enroll_payload: dict, agent_status: str
 ):
-    await _enroll(async_client, enroll_payload)
+    token = await _enroll(async_client, enroll_payload)
+    node_headers = {"Authorization": f"Bearer {token}"}
     r = await async_client.post(
         f"/nodes/{NODE_ID}/heartbeat",
         json=_heartbeat_payload(agent_status=agent_status),
-        headers=NODE_HEADERS,
+        headers=node_headers,
     )
     assert r.status_code == 200
 
@@ -313,11 +314,12 @@ async def test_agent_status_valid_values(
 async def test_agent_status_invalid_value_rejected(
     async_client: AsyncClient, enroll_payload: dict
 ):
-    await _enroll(async_client, enroll_payload)
+    token = await _enroll(async_client, enroll_payload)
+    node_headers = {"Authorization": f"Bearer {token}"}
     r = await async_client.post(
         f"/nodes/{NODE_ID}/heartbeat",
         json=_heartbeat_payload(agent_status="healthy"),  # invalid AgentStatus
-        headers=NODE_HEADERS,
+        headers=node_headers,
     )
     assert r.status_code == 422
 
@@ -351,7 +353,8 @@ async def test_task_with_constrained_fields_readable_end_to_end(
     and retry_origin="automatic" (both now constrained fields).
     """
     # Enroll node + publish an agent
-    await _enroll(async_client, enroll_payload)
+    token = await _enroll(async_client, enroll_payload)
+    node_headers = {"Authorization": f"Bearer {token}"}
     r = await async_client.post(
         f"/nodes/{NODE_ID}/capabilities",
         json={
@@ -372,13 +375,13 @@ async def test_task_with_constrained_fields_readable_end_to_end(
             ],
             "published_at": "2026-01-01T00:00:00Z",
         },
-        headers=NODE_HEADERS,
+        headers=node_headers,
     )
     assert r.status_code == 200
 
     # Create retryable task
     r = await async_client.post(
-        "/tasks/",
+        "/tasks",
         json={
             "task_type": "val_test",
             "requester_node_id": NODE_ID,
@@ -389,11 +392,11 @@ async def test_task_with_constrained_fields_readable_end_to_end(
             "max_attempts": 2,
         },
     )
-    assert r.status_code == 200
+    assert r.status_code in (200, 201), f"create task failed: {r.text}"
     task_id = r.json()["task_id"]
 
     # Claim + submit transient failure → automatic requeue
-    r = await async_client.post(f"/tasks/{task_id}/claim", headers=NODE_HEADERS)
+    r = await async_client.post(f"/tasks/{task_id}/claim", headers=node_headers)
     assert r.status_code == 200
     r = await async_client.post(
         f"/tasks/{task_id}/result",
@@ -403,7 +406,7 @@ async def test_task_with_constrained_fields_readable_end_to_end(
             "error": {"code": "TRANSIENT_TIMEOUT", "message": "timeout"},
             "failure_class": "transient",
         },
-        headers=NODE_HEADERS,
+        headers=node_headers,
     )
     assert r.status_code == 200
 

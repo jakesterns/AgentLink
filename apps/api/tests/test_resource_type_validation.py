@@ -38,8 +38,6 @@ from app.models.enums import AuditAction
 
 NODE_ID = "rt-val-node"
 AGENT_ID = "rt-val-agent"
-NODE_HEADERS = {"Authorization": f"Bearer {NODE_ID}"}
-OP_HEADERS = {"Authorization": f"Bearer test-operator-token"}
 
 _NOW = datetime.now(tz=timezone.utc)
 
@@ -116,9 +114,12 @@ def enroll_payload() -> dict:
     }
 
 
-async def _enroll_and_publish(client: AsyncClient, enroll_payload: dict) -> None:
+async def _enroll_and_publish(client: AsyncClient, enroll_payload: dict) -> dict:
+    """Enroll node, publish agent, return operator headers."""
     r = await client.post("/nodes/enroll", json=enroll_payload)
-    assert r.status_code == 200
+    assert r.status_code == 201, f"enroll failed: {r.text}"
+    token = r.json()["enrollment_token"]
+    node_headers = {"Authorization": f"Bearer {token}"}
     r = await client.post(
         f"/nodes/{NODE_ID}/capabilities",
         json={
@@ -139,14 +140,20 @@ async def _enroll_and_publish(client: AsyncClient, enroll_payload: dict) -> None
             ],
             "published_at": "2026-01-01T00:00:00Z",
         },
-        headers=NODE_HEADERS,
+        headers=node_headers,
     )
     assert r.status_code == 200
+    op_resp = await client.post(
+        "/operator/login",
+        json={"operator_id": "test-operator", "api_key": "dev-operator-key-change-in-production"},
+    )
+    assert op_resp.status_code == 200
+    return {"Authorization": f"Bearer {op_resp.json()['token']}"}
 
 
 async def _create_task(client: AsyncClient) -> str:
     r = await client.post(
-        "/tasks/",
+        "/tasks",
         json={
             "task_type": "rt_val",
             "requester_node_id": NODE_ID,
@@ -156,12 +163,12 @@ async def _create_task(client: AsyncClient) -> str:
             "payload": {"instruction": "go"},
         },
     )
-    assert r.status_code == 200
+    assert r.status_code in (200, 201)
     return r.json()["task_id"]
 
 
-async def _get_events(client: AsyncClient, **params) -> list[dict]:
-    r = await client.get("/audit/events", params={"page_size": 50, **params}, headers=OP_HEADERS)
+async def _get_events(client: AsyncClient, op_headers: dict, **params) -> list[dict]:
+    r = await client.get("/audit/events", params={"page_size": 50, **params}, headers=op_headers)
     assert r.status_code == 200
     return r.json()["events"]
 
@@ -174,13 +181,13 @@ async def test_filter_resource_type_task_returns_only_task_events(
     async_client: AsyncClient, enroll_payload: dict
 ):
     """Filter resource_type=task returns only task-related events."""
-    await _enroll_and_publish(async_client, enroll_payload)
+    op_headers = await _enroll_and_publish(async_client, enroll_payload)
     await _create_task(async_client)
 
     r = await async_client.get(
         "/audit/events",
         params={"resource_type": "task", "page_size": 50},
-        headers=OP_HEADERS,
+        headers=op_headers,
     )
     assert r.status_code == 200
     events = r.json()["events"]
@@ -194,12 +201,12 @@ async def test_filter_resource_type_node_returns_only_node_events(
     async_client: AsyncClient, enroll_payload: dict
 ):
     """Filter resource_type=node returns only node/agent inventory events."""
-    await _enroll_and_publish(async_client, enroll_payload)
+    op_headers = await _enroll_and_publish(async_client, enroll_payload)
 
     r = await async_client.get(
         "/audit/events",
         params={"resource_type": "node", "page_size": 50},
-        headers=OP_HEADERS,
+        headers=op_headers,
     )
     assert r.status_code == 200
     events = r.json()["events"]
@@ -213,12 +220,12 @@ async def test_filter_resource_type_agent_returns_422(
     async_client: AsyncClient, enroll_payload: dict
 ):
     """'agent' is not a valid resource_type filter value — server returns 422."""
-    await _enroll_and_publish(async_client, enroll_payload)
+    op_headers = await _enroll_and_publish(async_client, enroll_payload)
 
     r = await async_client.get(
         "/audit/events",
         params={"resource_type": "agent"},
-        headers=OP_HEADERS,
+        headers=op_headers,
     )
     assert r.status_code == 422
 
@@ -228,12 +235,12 @@ async def test_filter_resource_type_artifact_returns_422(
     async_client: AsyncClient, enroll_payload: dict
 ):
     """'artifact' is not a valid resource_type filter value — server returns 422."""
-    await _enroll_and_publish(async_client, enroll_payload)
+    op_headers = await _enroll_and_publish(async_client, enroll_payload)
 
     r = await async_client.get(
         "/audit/events",
         params={"resource_type": "artifact"},
-        headers=OP_HEADERS,
+        headers=op_headers,
     )
     assert r.status_code == 422
 
@@ -243,13 +250,13 @@ async def test_filter_no_resource_type_returns_all_events(
     async_client: AsyncClient, enroll_payload: dict
 ):
     """No resource_type filter returns both task and node events."""
-    await _enroll_and_publish(async_client, enroll_payload)
+    op_headers = await _enroll_and_publish(async_client, enroll_payload)
     await _create_task(async_client)
 
     r = await async_client.get(
         "/audit/events",
         params={"page_size": 50},
-        headers=OP_HEADERS,
+        headers=op_headers,
     )
     assert r.status_code == 200
     events = r.json()["events"]
@@ -266,13 +273,13 @@ async def test_task_created_has_resource_type_task(
     async_client: AsyncClient, enroll_payload: dict
 ):
     """task_created audit event must have resource_type='task'."""
-    await _enroll_and_publish(async_client, enroll_payload)
+    op_headers = await _enroll_and_publish(async_client, enroll_payload)
     task_id = await _create_task(async_client)
 
     r = await async_client.get(
         "/audit/events",
         params={"resource_type": "task", "page_size": 50},
-        headers=OP_HEADERS,
+        headers=op_headers,
     )
     task_events = [e for e in r.json()["events"] if e["resource_id"] == task_id]
     assert len(task_events) >= 1
@@ -285,13 +292,12 @@ async def test_node_linked_has_resource_type_node(
     async_client: AsyncClient, enroll_payload: dict
 ):
     """node_linked audit event must have resource_type='node'."""
-    r = await async_client.post("/nodes/enroll", json=enroll_payload)
-    assert r.status_code == 200
+    op_headers = await _enroll_and_publish(async_client, enroll_payload)
 
     r = await async_client.get(
         "/audit/events",
         params={"resource_type": "node", "page_size": 50},
-        headers=OP_HEADERS,
+        headers=op_headers,
     )
     events = r.json()["events"]
     node_linked = [e for e in events if e["action"] == "node_linked" and e["resource_id"] == NODE_ID]
@@ -307,12 +313,12 @@ async def test_agent_exposed_has_resource_type_node(
     agent_exposed events must have resource_type='node', not 'agent'.
     Agent inventory events are attributed to the node that published them.
     """
-    await _enroll_and_publish(async_client, enroll_payload)
+    op_headers = await _enroll_and_publish(async_client, enroll_payload)
 
     r = await async_client.get(
         "/audit/events",
         params={"resource_type": "node", "page_size": 50},
-        headers=OP_HEADERS,
+        headers=op_headers,
     )
     events = r.json()["events"]
     agent_exposed = [e for e in events if e["action"] == "agent_exposed"]

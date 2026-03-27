@@ -100,7 +100,7 @@ NODE_ID = "ret-test-node"
 AGENT_ID = "ret-agent-001"
 
 
-async def _enroll_and_publish(client: AsyncClient) -> None:
+async def _enroll_and_publish(client: AsyncClient) -> str:
     enroll = await client.post(
         "/nodes/enroll",
         json={
@@ -114,8 +114,8 @@ async def _enroll_and_publish(client: AsyncClient) -> None:
             "public_key": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAtest\n-----END PUBLIC KEY-----",
         },
     )
-    assert enroll.status_code == 200
-    node_token = enroll.json()["token"]
+    assert enroll.status_code == 201, f"enroll failed: {enroll.text}"
+    node_token = enroll.json()["enrollment_token"]
 
     await client.post(
         f"/nodes/{NODE_ID}/capabilities",
@@ -125,9 +125,13 @@ async def _enroll_and_publish(client: AsyncClient) -> None:
                 {
                     "agent_id": AGENT_ID,
                     "node_id": NODE_ID,
+                    "display_name": "Retention Test Agent",
                     "status": "available",
                     "runtime_type": "generic_rest",
-                    "capabilities": ["research"],
+                    "capabilities": [],
+                    "input_modes": ["text"],
+                    "output_modes": ["text"],
+                    "supported_task_categories": ["research"],
                     "requires_approval": False,
                 }
             ],
@@ -167,9 +171,12 @@ def _make_artifact(
     artifact_id: str,
     payload: str = "small payload",
     expires_at: str | None = None,
+    task_id: str = "ret-task-placeholder",
 ) -> dict:
     return {
         "artifact_id": artifact_id,
+        "task_id": task_id,
+        "produced_by_node_id": NODE_ID,
         "artifact_type": "text",
         "label": "test artifact",
         "payload": payload,

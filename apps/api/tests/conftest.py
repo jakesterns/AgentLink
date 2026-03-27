@@ -98,6 +98,30 @@ async def client(db_engine):
 
 
 @pytest_asyncio.fixture
+async def async_client(db_engine):
+    """
+    Alias for the `client` fixture used by some test modules.
+    Provides the same AsyncClient with get_db overridden to the test DB.
+    """
+    factory = async_sessionmaker(
+        bind=db_engine, class_=AsyncSession, expire_on_commit=False
+    )
+
+    async def override_get_db():
+        async with factory() as session:
+            yield session
+
+    app.dependency_overrides[get_db] = override_get_db
+    app.state.connection_manager = ConnectionManager()
+    app.state.token_denylist = {}
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        yield ac
+
+    app.dependency_overrides.clear()
+
+
+@pytest_asyncio.fixture
 async def operator_headers(client: AsyncClient) -> dict:
     """
     Return Authorization headers carrying a valid operator session JWT.

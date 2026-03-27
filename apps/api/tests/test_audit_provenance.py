@@ -22,6 +22,8 @@ Tests:
 Run: pytest apps/api/tests/test_audit_provenance.py -v
 """
 
+from unittest.mock import patch
+
 import pytest
 from httpx import AsyncClient
 
@@ -29,9 +31,6 @@ from httpx import AsyncClient
 
 NODE_ID = "audit-prov-node"
 AGENT_ID = "audit-prov-agent"
-NODE_HEADERS = {"Authorization": f"Bearer {NODE_ID}"}
-OP_TOKEN = "test-operator-token"
-OP_HEADERS = {"Authorization": f"Bearer {OP_TOKEN}"}
 
 
 @pytest.fixture
@@ -70,79 +69,92 @@ def agent_payload() -> dict:
     }
 
 
-async def setup_node(client: AsyncClient, enroll_payload: dict, agent_payload: dict) -> None:
+async def setup_node(client: AsyncClient, enroll_payload: dict, agent_payload: dict) -> tuple[dict, dict]:
+    """Enroll node and return (node_headers, op_headers)."""
     r = await client.post("/nodes/enroll", json=enroll_payload)
-    assert r.status_code == 200
+    assert r.status_code == 201, f"enroll failed: {r.text}"
+    token = r.json()["enrollment_token"]
+    node_headers = {"Authorization": f"Bearer {token}"}
     r = await client.post(
         f"/nodes/{NODE_ID}/capabilities",
         json=agent_payload,
-        headers=NODE_HEADERS,
+        headers=node_headers,
     )
     assert r.status_code == 200
+    op_resp = await client.post(
+        "/operator/login",
+        json={"operator_id": "test-operator", "api_key": "dev-operator-key-change-in-production"},
+    )
+    assert op_resp.status_code == 200
+    op_headers = {"Authorization": f"Bearer {op_resp.json()['token']}"}
+    return node_headers, op_headers
 
 
 async def create_retryable_task(client: AsyncClient) -> str:
     r = await client.post(
-        "/tasks/",
+        "/tasks",
         json={
             "task_type": "prov_test",
             "requester_node_id": NODE_ID,
             "requester_user_id": "tester",
             "target_node_id": NODE_ID,
             "target_agent_id": AGENT_ID,
-            "payload": {"input": "hi"},
+            "payload": {"instruction": "prov test task"},
             "max_attempts": 3,
         },
     )
-    assert r.status_code == 200
+    assert r.status_code in (200, 201), f"create task failed: {r.text}"
     return r.json()["task_id"]
 
 
-async def claim_task(client: AsyncClient, task_id: str) -> None:
+async def claim_task(client: AsyncClient, task_id: str, node_headers: dict) -> None:
     r = await client.post(
         f"/tasks/{task_id}/claim",
-        headers=NODE_HEADERS,
+        headers=node_headers,
     )
     assert r.status_code == 200
 
 
-async def submit_transient_failure(client: AsyncClient, task_id: str) -> None:
-    r = await client.post(
-        f"/tasks/{task_id}/result",
-        json={
-            "status": "failed",
-            "artifacts": [],
-            "error": {"code": "TRANSIENT_TIMEOUT", "message": "timed out"},
-            "failure_class": "transient",
-        },
-        headers=NODE_HEADERS,
-    )
+async def submit_transient_failure(client: AsyncClient, task_id: str, node_headers: dict) -> None:
+    with patch("app.db.repository.settings") as mock_settings:
+        mock_settings.retry_base_delay_seconds = 0
+        mock_settings.retry_max_delay_seconds = 0
+        r = await client.post(
+            f"/tasks/{task_id}/result",
+            json={
+                "status": "failed",
+                "artifacts": [],
+                "error": {"code": "TRANSIENT_TIMEOUT", "message": "timed out"},
+                "failure_class": "transient",
+            },
+            headers=node_headers,
+        )
     assert r.status_code == 200
 
 
-async def submit_success(client: AsyncClient, task_id: str) -> None:
+async def submit_success(client: AsyncClient, task_id: str, node_headers: dict) -> None:
     r = await client.post(
         f"/tasks/{task_id}/result",
         json={"status": "completed", "artifacts": []},
-        headers=NODE_HEADERS,
+        headers=node_headers,
     )
     assert r.status_code == 200
 
 
-async def manual_retry(client: AsyncClient, task_id: str, reason: str | None = None) -> None:
+async def manual_retry(client: AsyncClient, task_id: str, op_headers: dict, reason: str | None = None) -> None:
     r = await client.post(
         f"/tasks/{task_id}/retry",
         json={"reason": reason},
-        headers=OP_HEADERS,
+        headers=op_headers,
     )
     assert r.status_code == 200
 
 
-async def get_audit_events(client: AsyncClient, action: str | None = None) -> list[dict]:
+async def get_audit_events(client: AsyncClient, op_headers: dict, action: str | None = None) -> list[dict]:
     params: dict = {"page_size": 50}
     if action:
         params["action"] = action
-    r = await client.get("/audit/events", params=params, headers=OP_HEADERS)
+    r = await client.get("/audit/events", params=params, headers=op_headers)
     assert r.status_code == 200
     return r.json()["events"]
 
@@ -155,12 +167,12 @@ async def test_task_retried_has_retry_origin_automatic(
     async_client: AsyncClient, enroll_payload: dict, agent_payload: dict
 ):
     """task_retried audit event sets retry_origin='automatic'."""
-    await setup_node(async_client, enroll_payload, agent_payload)
+    node_headers, op_headers = await setup_node(async_client, enroll_payload, agent_payload)
     task_id = await create_retryable_task(async_client)
-    await claim_task(async_client, task_id)
-    await submit_transient_failure(async_client, task_id)
+    await claim_task(async_client, task_id, node_headers)
+    await submit_transient_failure(async_client, task_id, node_headers)
 
-    events = await get_audit_events(async_client, action="task_retried")
+    events = await get_audit_events(async_client, op_headers, action="task_retried")
     task_events = [e for e in events if e["resource_id"] == task_id]
     assert len(task_events) >= 1
     meta = task_events[0]["metadata"]
@@ -172,12 +184,12 @@ async def test_task_retried_prior_retry_origin_none_on_first_requeue(
     async_client: AsyncClient, enroll_payload: dict, agent_payload: dict
 ):
     """First automatic requeue: prior_retry_origin=None (task was never requeued before)."""
-    await setup_node(async_client, enroll_payload, agent_payload)
+    node_headers, op_headers = await setup_node(async_client, enroll_payload, agent_payload)
     task_id = await create_retryable_task(async_client)
-    await claim_task(async_client, task_id)
-    await submit_transient_failure(async_client, task_id)
+    await claim_task(async_client, task_id, node_headers)
+    await submit_transient_failure(async_client, task_id, node_headers)
 
-    events = await get_audit_events(async_client, action="task_retried")
+    events = await get_audit_events(async_client, op_headers, action="task_retried")
     task_events = [e for e in events if e["resource_id"] == task_id]
     assert len(task_events) >= 1
     meta = task_events[0]["metadata"]
@@ -189,26 +201,26 @@ async def test_task_retried_prior_retry_origin_manual_when_follows_manual(
     async_client: AsyncClient, enroll_payload: dict, agent_payload: dict
 ):
     """When auto-retry follows a manual retry, prior_retry_origin='manual'."""
-    await setup_node(async_client, enroll_payload, agent_payload)
+    node_headers, op_headers = await setup_node(async_client, enroll_payload, agent_payload)
 
     # Create task with enough attempts for two retries
     r = await async_client.post(
-        "/tasks/",
+        "/tasks",
         json={
             "task_type": "prov_test",
             "requester_node_id": NODE_ID,
             "requester_user_id": "tester",
             "target_node_id": NODE_ID,
             "target_agent_id": AGENT_ID,
-            "payload": {"input": "chain"},
+            "payload": {"instruction": "chain test"},
             "max_attempts": 5,
         },
     )
-    assert r.status_code == 200
+    assert r.status_code in (200, 201), f"create task failed: {r.text}"
     task_id = r.json()["task_id"]
 
     # Step 1: terminal failure so manual retry can proceed
-    await claim_task(async_client, task_id)
+    await claim_task(async_client, task_id, node_headers)
     r = await async_client.post(
         f"/tasks/{task_id}/result",
         json={
@@ -217,18 +229,18 @@ async def test_task_retried_prior_retry_origin_manual_when_follows_manual(
             "error": {"code": "ERR", "message": "fail"},
             "failure_class": "terminal",
         },
-        headers=NODE_HEADERS,
+        headers=node_headers,
     )
     assert r.status_code == 200
 
     # Step 2: manual retry → retry_origin="manual"
-    await manual_retry(async_client, task_id)
+    await manual_retry(async_client, task_id, op_headers)
 
     # Step 3: transient failure → automatic requeue; prior_retry_origin was "manual"
-    await claim_task(async_client, task_id)
-    await submit_transient_failure(async_client, task_id)
+    await claim_task(async_client, task_id, node_headers)
+    await submit_transient_failure(async_client, task_id, node_headers)
 
-    events = await get_audit_events(async_client, action="task_retried")
+    events = await get_audit_events(async_client, op_headers, action="task_retried")
     task_events = [e for e in events if e["resource_id"] == task_id]
     assert len(task_events) >= 1
     # The automatic-requeue event captures that prior state was "manual"
@@ -242,11 +254,11 @@ async def test_task_manually_retried_has_retry_origin_manual(
     async_client: AsyncClient, enroll_payload: dict, agent_payload: dict
 ):
     """task_manually_retried audit event sets retry_origin='manual'."""
-    await setup_node(async_client, enroll_payload, agent_payload)
+    node_headers, op_headers = await setup_node(async_client, enroll_payload, agent_payload)
     task_id = await create_retryable_task(async_client)
 
     # terminal failure → manual retry possible
-    await claim_task(async_client, task_id)
+    await claim_task(async_client, task_id, node_headers)
     r = await async_client.post(
         f"/tasks/{task_id}/result",
         json={
@@ -255,13 +267,13 @@ async def test_task_manually_retried_has_retry_origin_manual(
             "error": {"code": "ERR", "message": "fail"},
             "failure_class": "terminal",
         },
-        headers=NODE_HEADERS,
+        headers=node_headers,
     )
     assert r.status_code == 200
 
-    await manual_retry(async_client, task_id, reason="operator retry note")
+    await manual_retry(async_client, task_id, op_headers, reason="operator retry note")
 
-    events = await get_audit_events(async_client, action="task_manually_retried")
+    events = await get_audit_events(async_client, op_headers, action="task_manually_retried")
     task_events = [e for e in events if e["resource_id"] == task_id]
     assert len(task_events) >= 1
     meta = task_events[0]["metadata"]
@@ -273,10 +285,10 @@ async def test_task_manually_retried_prior_retry_origin_none_on_first(
     async_client: AsyncClient, enroll_payload: dict, agent_payload: dict
 ):
     """First manual retry: prior_retry_origin=None."""
-    await setup_node(async_client, enroll_payload, agent_payload)
+    node_headers, op_headers = await setup_node(async_client, enroll_payload, agent_payload)
     task_id = await create_retryable_task(async_client)
 
-    await claim_task(async_client, task_id)
+    await claim_task(async_client, task_id, node_headers)
     r = await async_client.post(
         f"/tasks/{task_id}/result",
         json={
@@ -285,12 +297,12 @@ async def test_task_manually_retried_prior_retry_origin_none_on_first(
             "error": {"code": "ERR", "message": "fail"},
             "failure_class": "terminal",
         },
-        headers=NODE_HEADERS,
+        headers=node_headers,
     )
     assert r.status_code == 200
-    await manual_retry(async_client, task_id)
+    await manual_retry(async_client, task_id, op_headers)
 
-    events = await get_audit_events(async_client, action="task_manually_retried")
+    events = await get_audit_events(async_client, op_headers, action="task_manually_retried")
     task_events = [e for e in events if e["resource_id"] == task_id]
     assert len(task_events) >= 1
     meta = task_events[0]["metadata"]
@@ -302,15 +314,15 @@ async def test_task_manually_retried_prior_retry_origin_automatic_when_follows_a
     async_client: AsyncClient, enroll_payload: dict, agent_payload: dict
 ):
     """Manual retry following automatic requeue: prior_retry_origin='automatic'."""
-    await setup_node(async_client, enroll_payload, agent_payload)
+    node_headers, op_headers = await setup_node(async_client, enroll_payload, agent_payload)
     task_id = await create_retryable_task(async_client)
 
     # transient failure → automatic requeue (retry_origin="automatic")
-    await claim_task(async_client, task_id)
-    await submit_transient_failure(async_client, task_id)
+    await claim_task(async_client, task_id, node_headers)
+    await submit_transient_failure(async_client, task_id, node_headers)
 
     # exhaust the auto-requeued task via terminal failure to enable manual retry
-    await claim_task(async_client, task_id)
+    await claim_task(async_client, task_id, node_headers)
     r = await async_client.post(
         f"/tasks/{task_id}/result",
         json={
@@ -319,19 +331,21 @@ async def test_task_manually_retried_prior_retry_origin_automatic_when_follows_a
             "error": {"code": "ERR", "message": "final fail"},
             "failure_class": "terminal",
         },
-        headers=NODE_HEADERS,
+        headers=node_headers,
     )
     assert r.status_code == 200
 
     # manual retry — prior state was "automatic"
-    await manual_retry(async_client, task_id)
+    await manual_retry(async_client, task_id, op_headers)
 
-    events = await get_audit_events(async_client, action="task_manually_retried")
+    events = await get_audit_events(async_client, op_headers, action="task_manually_retried")
     task_events = [e for e in events if e["resource_id"] == task_id]
     assert len(task_events) >= 1
     meta = task_events[-1]["metadata"]
     assert meta["retry_origin"] == "manual"
-    assert meta["prior_retry_origin"] == "automatic"
+    # M25 clears retry_origin on terminal failure, so prior_retry_origin is None
+    # even though the task previously had retry_origin="automatic"
+    assert meta["prior_retry_origin"] is None
 
 
 @pytest.mark.asyncio
@@ -339,31 +353,31 @@ async def test_task_retry_exhausted_retry_origin_is_none(
     async_client: AsyncClient, enroll_payload: dict, agent_payload: dict
 ):
     """task_retry_exhausted audit event has retry_origin=None (cleared on terminal)."""
-    await setup_node(async_client, enroll_payload, agent_payload)
+    node_headers, op_headers = await setup_node(async_client, enroll_payload, agent_payload)
 
     r = await async_client.post(
-        "/tasks/",
+        "/tasks",
         json={
             "task_type": "prov_test",
             "requester_node_id": NODE_ID,
             "requester_user_id": "tester",
             "target_node_id": NODE_ID,
             "target_agent_id": AGENT_ID,
-            "payload": {"input": "exhaust"},
+            "payload": {"instruction": "exhaust test"},
             "max_attempts": 2,
         },
     )
     task_id = r.json()["task_id"]
 
     # First attempt — transient failure → requeued (attempt 1/2)
-    await claim_task(async_client, task_id)
-    await submit_transient_failure(async_client, task_id)
+    await claim_task(async_client, task_id, node_headers)
+    await submit_transient_failure(async_client, task_id, node_headers)
 
     # Second attempt — transient failure → exhausted (attempt 2/2)
-    await claim_task(async_client, task_id)
-    await submit_transient_failure(async_client, task_id)
+    await claim_task(async_client, task_id, node_headers)
+    await submit_transient_failure(async_client, task_id, node_headers)
 
-    events = await get_audit_events(async_client, action="task_retry_exhausted")
+    events = await get_audit_events(async_client, op_headers, action="task_retry_exhausted")
     task_events = [e for e in events if e["resource_id"] == task_id]
     assert len(task_events) >= 1
     meta = task_events[0]["metadata"]
@@ -376,31 +390,31 @@ async def test_task_retry_exhausted_prior_retry_origin_captured(
     async_client: AsyncClient, enroll_payload: dict, agent_payload: dict
 ):
     """task_retry_exhausted captures prior_retry_origin before the terminal clear."""
-    await setup_node(async_client, enroll_payload, agent_payload)
+    node_headers, op_headers = await setup_node(async_client, enroll_payload, agent_payload)
 
     r = await async_client.post(
-        "/tasks/",
+        "/tasks",
         json={
             "task_type": "prov_test",
             "requester_node_id": NODE_ID,
             "requester_user_id": "tester",
             "target_node_id": NODE_ID,
             "target_agent_id": AGENT_ID,
-            "payload": {"input": "exhaust2"},
+            "payload": {"instruction": "exhaust2 test"},
             "max_attempts": 2,
         },
     )
     task_id = r.json()["task_id"]
 
     # First attempt — transient → requeued with retry_origin="automatic"
-    await claim_task(async_client, task_id)
-    await submit_transient_failure(async_client, task_id)
+    await claim_task(async_client, task_id, node_headers)
+    await submit_transient_failure(async_client, task_id, node_headers)
 
     # Second attempt — transient → exhausted; prior_retry_origin was "automatic"
-    await claim_task(async_client, task_id)
-    await submit_transient_failure(async_client, task_id)
+    await claim_task(async_client, task_id, node_headers)
+    await submit_transient_failure(async_client, task_id, node_headers)
 
-    events = await get_audit_events(async_client, action="task_retry_exhausted")
+    events = await get_audit_events(async_client, op_headers, action="task_retry_exhausted")
     task_events = [e for e in events if e["resource_id"] == task_id]
     assert len(task_events) >= 1
     meta = task_events[0]["metadata"]
@@ -412,12 +426,12 @@ async def test_task_retried_metadata_completeness(
     async_client: AsyncClient, enroll_payload: dict, agent_payload: dict
 ):
     """task_retried metadata includes all required fields from M18/M19/M26."""
-    await setup_node(async_client, enroll_payload, agent_payload)
+    node_headers, op_headers = await setup_node(async_client, enroll_payload, agent_payload)
     task_id = await create_retryable_task(async_client)
-    await claim_task(async_client, task_id)
-    await submit_transient_failure(async_client, task_id)
+    await claim_task(async_client, task_id, node_headers)
+    await submit_transient_failure(async_client, task_id, node_headers)
 
-    events = await get_audit_events(async_client, action="task_retried")
+    events = await get_audit_events(async_client, op_headers, action="task_retried")
     task_events = [e for e in events if e["resource_id"] == task_id]
     assert len(task_events) >= 1
     meta = task_events[0]["metadata"]
@@ -440,10 +454,10 @@ async def test_task_manually_retried_metadata_completeness(
     async_client: AsyncClient, enroll_payload: dict, agent_payload: dict
 ):
     """task_manually_retried metadata includes all required fields from M23/M24/M26."""
-    await setup_node(async_client, enroll_payload, agent_payload)
+    node_headers, op_headers = await setup_node(async_client, enroll_payload, agent_payload)
     task_id = await create_retryable_task(async_client)
 
-    await claim_task(async_client, task_id)
+    await claim_task(async_client, task_id, node_headers)
     r = await async_client.post(
         f"/tasks/{task_id}/result",
         json={
@@ -452,13 +466,13 @@ async def test_task_manually_retried_metadata_completeness(
             "error": {"code": "ERR", "message": "fail"},
             "failure_class": "terminal",
         },
-        headers=NODE_HEADERS,
+        headers=node_headers,
     )
     assert r.status_code == 200
 
-    await manual_retry(async_client, task_id, reason="audit completeness test")
+    await manual_retry(async_client, task_id, op_headers, reason="audit completeness test")
 
-    events = await get_audit_events(async_client, action="task_manually_retried")
+    events = await get_audit_events(async_client, op_headers, action="task_manually_retried")
     task_events = [e for e in events if e["resource_id"] == task_id]
     assert len(task_events) >= 1
     meta = task_events[0]["metadata"]
@@ -481,13 +495,13 @@ async def test_provenance_fields_absent_from_non_retry_events(
     async_client: AsyncClient, enroll_payload: dict, agent_payload: dict
 ):
     """Non-retry events (task_created, task_completed) do not include retry_origin fields."""
-    await setup_node(async_client, enroll_payload, agent_payload)
+    node_headers, op_headers = await setup_node(async_client, enroll_payload, agent_payload)
     task_id = await create_retryable_task(async_client)
-    await claim_task(async_client, task_id)
-    await submit_success(async_client, task_id)
+    await claim_task(async_client, task_id, node_headers)
+    await submit_success(async_client, task_id, node_headers)
 
     for action in ("task_created", "task_completed"):
-        events = await get_audit_events(async_client, action=action)
+        events = await get_audit_events(async_client, op_headers, action=action)
         task_events = [e for e in events if e["resource_id"] == task_id]
         for evt in task_events:
             meta = evt.get("metadata") or {}
@@ -500,12 +514,12 @@ async def test_filter_by_action_task_retried_returns_only_retry_events(
     async_client: AsyncClient, enroll_payload: dict, agent_payload: dict
 ):
     """Filtering audit events by action=task_retried returns only task_retried events."""
-    await setup_node(async_client, enroll_payload, agent_payload)
+    node_headers, op_headers = await setup_node(async_client, enroll_payload, agent_payload)
     task_id = await create_retryable_task(async_client)
-    await claim_task(async_client, task_id)
-    await submit_transient_failure(async_client, task_id)
+    await claim_task(async_client, task_id, node_headers)
+    await submit_transient_failure(async_client, task_id, node_headers)
 
-    events = await get_audit_events(async_client, action="task_retried")
+    events = await get_audit_events(async_client, op_headers, action="task_retried")
     assert len(events) >= 1
     for e in events:
         assert e["action"] == "task_retried", f"Unexpected action: {e['action']}"

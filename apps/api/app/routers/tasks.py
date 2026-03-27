@@ -170,7 +170,7 @@ async def create_task(
         denied_task = Task(
             task_id=task_id,
             task_type=request.task_type,
-            requester_node_id="api",
+            requester_node_id=request.requester_node_id,
             requester_user_id=request.requester_user_id,
             target_node_id=target_node_id,
             target_agent_id=target_agent_id,
@@ -215,7 +215,7 @@ async def create_task(
     task = Task(
         task_id=task_id,
         task_type=request.task_type,
-        requester_node_id="api",  # dashboard submission; TODO (Phase 7): use caller identity
+        requester_node_id=request.requester_node_id,
         requester_user_id=request.requester_user_id,
         target_node_id=target_node_id,
         target_agent_id=target_agent_id,
@@ -908,7 +908,7 @@ async def submit_task_result(
         and updated.target_node_id
         and (
             updated.retry_after is None
-            or updated.retry_after <= datetime.now(timezone.utc)
+            or updated.retry_after <= datetime.now(timezone.utc).replace(tzinfo=None)
         )
     ):
         manager = http_request.app.state.connection_manager

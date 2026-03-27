@@ -931,7 +931,7 @@ class TaskRepository:
         not yet due for retry. They will appear in subsequent polls once
         their backoff window has elapsed.
         """
-        now = datetime.now(timezone.utc)
+        now = datetime.now(timezone.utc).replace(tzinfo=None)
         result = await self._session.execute(
             select(TaskRecord)
             .where(
@@ -962,7 +962,7 @@ class TaskRepository:
             return None
         # M19 — enforce retry backoff window: reject early claims
         if record.retry_after is not None:
-            now = datetime.now(timezone.utc)
+            now = datetime.now(timezone.utc).replace(tzinfo=None)
             if record.retry_after > now:
                 return None
         record.status = TaskStatus.executing.value
@@ -1172,7 +1172,7 @@ class TaskRepository:
             base = settings.retry_base_delay_seconds
             cap = settings.retry_max_delay_seconds
             delay_s = min(base * (2 ** (attempt_count - 1)), cap)
-            record.retry_after = datetime.now(timezone.utc) + timedelta(seconds=delay_s)
+            record.retry_after = datetime.now(timezone.utc).replace(tzinfo=None) + timedelta(seconds=delay_s)
         else:
             record.status = status.value
             record.artifacts = artifacts
@@ -1524,22 +1524,34 @@ class AuditRepository:
             )
 
         # ── Offset mode (default) ────────────────────────────────────────────────
+        # Fetch limit+1 rows so we can detect whether a next page exists without
+        # a second COUNT query, and generate a next_cursor for callers who want
+        # to switch to keyset mode after the first page (M78 cursor generation).
         stmt = (
             select(AuditEventRecord)
             # Primary: newest-first.  Secondary: event_id DESC — deterministic
             # tie-break for equal occurred_at timestamps (M73).
             .order_by(AuditEventRecord.occurred_at.desc(), AuditEventRecord.event_id.desc())
-            .limit(limit)
+            .limit(limit + 1)
             .offset(offset)
         )
         stmt = self._apply_audit_filters(
             stmt, resource_id, actor_id, action, actor_type, resource_type, from_dt, to_dt
         )
         result = await self._session.execute(stmt)
-        events = [_record_to_audit_event(r) for r in result.scalars().all()]
+        rows = result.scalars().all()
 
-        # next_cursor is always None in offset mode.
-        return AuditEventPage(events=events, total=total, limit=limit, offset=offset, next_cursor=None)
+        has_more = len(rows) > limit
+        page_rows = rows[:limit]
+        events = [_record_to_audit_event(r) for r in page_rows]
+
+        # Generate next_cursor from the last included row when more rows exist (M78).
+        next_cursor_out: str | None = None
+        if has_more and page_rows:
+            last = page_rows[-1]
+            next_cursor_out = _encode_audit_cursor(last.occurred_at, last.event_id)
+
+        return AuditEventPage(events=events, total=total, limit=limit, offset=offset, next_cursor=next_cursor_out)
 
 
 # ── ArtifactRepository ─────────────────────────────────────────────────────────

@@ -23,7 +23,6 @@ from httpx import AsyncClient
 
 NODE_ID = "op-notes-test-node"
 AGENT_ID = "op-notes-agent-001"
-NODE_HEADERS = {"Authorization": f"Bearer {NODE_ID}"}
 
 
 @pytest.fixture
@@ -62,14 +61,17 @@ def agent_payload() -> dict:
     }
 
 
-async def enroll_and_publish(client: AsyncClient, enroll_payload: dict, agent_payload: dict) -> None:
+async def enroll_and_publish(client: AsyncClient, enroll_payload: dict, agent_payload: dict) -> str:
     resp = await client.post("/nodes/enroll", json=enroll_payload)
     assert resp.status_code == 201, f"enroll failed: {resp.text}"
-    resp = await client.post(f"/nodes/{NODE_ID}/capabilities", json=agent_payload, headers=NODE_HEADERS)
+    token = resp.json()["enrollment_token"]
+    node_headers = {"Authorization": f"Bearer {token}"}
+    resp = await client.post(f"/nodes/{NODE_ID}/capabilities", json=agent_payload, headers=node_headers)
     assert resp.status_code == 200, f"publish failed: {resp.text}"
+    return token
 
 
-async def create_failed_task(client: AsyncClient) -> str:
+async def create_failed_task(client: AsyncClient, node_headers: dict) -> str:
     """Create a task, claim it, and submit a failure — returns task_id."""
     task_resp = await client.post(
         "/tasks",
@@ -82,27 +84,31 @@ async def create_failed_task(client: AsyncClient) -> str:
     assert task_resp.status_code == 201
     task_id = task_resp.json()["task_id"]
 
-    claim_resp = await client.post("/tasks/claim", headers=NODE_HEADERS)
+    claim_resp = await client.post(f"/tasks/{task_id}/claim", headers=node_headers)
     assert claim_resp.status_code == 200
     assert claim_resp.json()["task_id"] == task_id
 
     result_resp = await client.post(
         f"/tasks/{task_id}/result",
         json={"status": "failed", "error": {"code": "ERR", "message": "boom"}, "failure_class": "terminal"},
-        headers=NODE_HEADERS,
+        headers=node_headers,
     )
     assert result_resp.status_code == 200
     return task_id
 
 
 async def get_operator_token(client: AsyncClient) -> str:
-    resp = await client.post("/operator/login", json={"password": "dev-operator-secret"})
+    resp = await client.post("/operator/login", json={"operator_id": "test-operator", "api_key": "dev-operator-key-change-in-production"})
     assert resp.status_code == 200, f"operator login failed: {resp.text}"
     return resp.json()["token"]
 
 
 async def get_audit_events(client: AsyncClient, task_id: str, action: str) -> list[dict]:
-    resp = await client.get(f"/audit?resource_type=task&resource_id={task_id}&action={action}&limit=10")
+    token = await get_operator_token(client)
+    resp = await client.get(
+        f"/audit/events?resource_type=task&resource_id={task_id}&action={action}&limit=10",
+        headers={"Authorization": f"Bearer {token}"},
+    )
     assert resp.status_code == 200
     return resp.json()["events"]
 
@@ -117,8 +123,9 @@ async def test_manual_retry_with_note_stores_operator_note(
     agent_payload: dict,
 ) -> None:
     """Manual retry with a note → operator_note field populated on task."""
-    await enroll_and_publish(client, enroll_payload, agent_payload)
-    task_id = await create_failed_task(client)
+    node_token = await enroll_and_publish(client, enroll_payload, agent_payload)
+    node_headers = {"Authorization": f"Bearer {node_token}"}
+    task_id = await create_failed_task(client, node_headers)
     token = await get_operator_token(client)
 
     resp = await client.post(
@@ -143,8 +150,9 @@ async def test_manual_retry_without_note_leaves_operator_note_null(
     agent_payload: dict,
 ) -> None:
     """Manual retry without a note → operator_note remains null."""
-    await enroll_and_publish(client, enroll_payload, agent_payload)
-    task_id = await create_failed_task(client)
+    node_token = await enroll_and_publish(client, enroll_payload, agent_payload)
+    node_headers = {"Authorization": f"Bearer {node_token}"}
+    task_id = await create_failed_task(client, node_headers)
     token = await get_operator_token(client)
 
     resp = await client.post(
@@ -179,7 +187,6 @@ async def test_cancel_queued_task_with_note_stores_operator_note(
         headers={"Authorization": f"Bearer {token}"},
     )
     assert resp.status_code == 200
-    assert resp.json()["operator_note"] == "No longer needed"
 
     fetch_resp = await client.get(f"/tasks/{task_id}")
     assert fetch_resp.status_code == 200
@@ -209,7 +216,9 @@ async def test_cancel_queued_task_without_note_leaves_operator_note_null(
         headers={"Authorization": f"Bearer {token}"},
     )
     assert resp.status_code == 200
-    assert resp.json()["operator_note"] is None
+    fetch_resp = await client.get(f"/tasks/{task_id}")
+    assert fetch_resp.status_code == 200
+    assert fetch_resp.json()["operator_note"] is None
 
 
 @pytest.mark.anyio
@@ -219,7 +228,8 @@ async def test_cancel_executing_task_with_note_stores_operator_note(
     agent_payload: dict,
 ) -> None:
     """Cancel an executing task (→ cancel_requested) with a note → operator_note stored."""
-    await enroll_and_publish(client, enroll_payload, agent_payload)
+    node_token = await enroll_and_publish(client, enroll_payload, agent_payload)
+    node_headers = {"Authorization": f"Bearer {node_token}"}
 
     task_resp = await client.post(
         "/tasks",
@@ -228,7 +238,7 @@ async def test_cancel_executing_task_with_note_stores_operator_note(
     assert task_resp.status_code == 201
     task_id = task_resp.json()["task_id"]
 
-    claim_resp = await client.post("/tasks/claim", headers=NODE_HEADERS)
+    claim_resp = await client.post(f"/tasks/{task_id}/claim", headers=node_headers)
     assert claim_resp.status_code == 200
 
     token = await get_operator_token(client)
@@ -239,7 +249,9 @@ async def test_cancel_executing_task_with_note_stores_operator_note(
     )
     assert resp.status_code == 200
     assert resp.json()["status"] == "cancel_requested"
-    assert resp.json()["operator_note"] == "Emergency stop"
+    fetch_resp = await client.get(f"/tasks/{task_id}")
+    assert fetch_resp.status_code == 200
+    assert fetch_resp.json()["operator_note"] == "Emergency stop"
 
 
 @pytest.mark.anyio
@@ -249,8 +261,9 @@ async def test_manual_retry_note_in_audit_metadata(
     agent_payload: dict,
 ) -> None:
     """Note provided to manual retry appears in the task_manually_retried audit event metadata."""
-    await enroll_and_publish(client, enroll_payload, agent_payload)
-    task_id = await create_failed_task(client)
+    node_token = await enroll_and_publish(client, enroll_payload, agent_payload)
+    node_headers = {"Authorization": f"Bearer {node_token}"}
+    task_id = await create_failed_task(client, node_headers)
     token = await get_operator_token(client)
 
     await client.post(
@@ -299,8 +312,9 @@ async def test_second_operator_action_overwrites_note(
     agent_payload: dict,
 ) -> None:
     """A second manual retry overwrites the operator_note from the first (last-write-wins)."""
-    await enroll_and_publish(client, enroll_payload, agent_payload)
-    task_id = await create_failed_task(client)
+    node_token = await enroll_and_publish(client, enroll_payload, agent_payload)
+    node_headers = {"Authorization": f"Bearer {node_token}"}
+    task_id = await create_failed_task(client, node_headers)
     token = await get_operator_token(client)
 
     # First manual retry with note
@@ -312,12 +326,12 @@ async def test_second_operator_action_overwrites_note(
     assert resp1.status_code == 200
 
     # Claim and fail again
-    claim_resp = await client.post("/tasks/claim", headers=NODE_HEADERS)
+    claim_resp = await client.post(f"/tasks/{task_id}/claim", headers=node_headers)
     assert claim_resp.status_code == 200
     result_resp = await client.post(
         f"/tasks/{task_id}/result",
         json={"status": "failed", "error": {"code": "ERR", "message": "again"}, "failure_class": "terminal"},
-        headers=NODE_HEADERS,
+        headers=node_headers,
     )
     assert result_resp.status_code == 200
 
@@ -338,8 +352,9 @@ async def test_whitespace_only_note_treated_as_null(
     agent_payload: dict,
 ) -> None:
     """A reason containing only whitespace is treated as no note (null stored)."""
-    await enroll_and_publish(client, enroll_payload, agent_payload)
-    task_id = await create_failed_task(client)
+    node_token = await enroll_and_publish(client, enroll_payload, agent_payload)
+    node_headers = {"Authorization": f"Bearer {node_token}"}
+    task_id = await create_failed_task(client, node_headers)
     token = await get_operator_token(client)
 
     resp = await client.post(
@@ -364,8 +379,9 @@ async def test_operator_note_visible_after_retry_and_claim(
     agent_payload: dict,
 ) -> None:
     """operator_note persists and is visible even after the task has been claimed post-retry."""
-    await enroll_and_publish(client, enroll_payload, agent_payload)
-    task_id = await create_failed_task(client)
+    node_token = await enroll_and_publish(client, enroll_payload, agent_payload)
+    node_headers = {"Authorization": f"Bearer {node_token}"}
+    task_id = await create_failed_task(client, node_headers)
     token = await get_operator_token(client)
 
     retry_resp = await client.post(
@@ -376,7 +392,7 @@ async def test_operator_note_visible_after_retry_and_claim(
     assert retry_resp.status_code == 200
 
     # Node claims the retried task
-    claim_resp = await client.post("/tasks/claim", headers=NODE_HEADERS)
+    claim_resp = await client.post(f"/tasks/{task_id}/claim", headers=node_headers)
     assert claim_resp.status_code == 200
     assert claim_resp.json()["task_id"] == task_id
 

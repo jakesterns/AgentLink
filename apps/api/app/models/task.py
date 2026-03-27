@@ -113,6 +113,7 @@ class CreateTaskRequest(BaseModel):
     priority: int = Field(default=5, ge=0, le=10)
     deadline: datetime | None = None
     requester_user_id: str = "anonymous"
+    requester_node_id: str = "api"
     # M18 — opt-in to bounded retry; default 1 preserves previous no-retry behaviour
     max_attempts: int = Field(default=1, ge=1, le=10)
 

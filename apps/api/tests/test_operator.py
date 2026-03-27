@@ -251,7 +251,7 @@ async def test_cancel_emits_audit_event(
         f"/audit/events?resource_id={task_id}",
         headers=operator_headers,
     )
-    events = events_resp.json()
+    events = events_resp.json()["events"]
     actions = [e["action"] for e in events]
     assert "task_cancelled" in actions
 
@@ -278,14 +278,14 @@ async def test_cancel_without_operator_auth_returns_403(
 
 
 @pytest.mark.asyncio
-async def test_cancel_executing_task_returns_409(
+async def test_cancel_executing_task_returns_cancel_requested(
     client: AsyncClient,
     operator_headers: dict,
     enroll_payload: dict,
     open_agent_caps: dict,
     task_payload: dict,
 ):
-    """Cancelling an executing task returns 409 (use /result for that)."""
+    """Cancelling an executing task transitions it to cancel_requested (M10 in-flight cancel)."""
     node_token = await enroll_and_publish(client, enroll_payload, open_agent_caps)
     task = (await client.post("/tasks", json=task_payload)).json()
     task_id = task["task_id"]
@@ -301,7 +301,8 @@ async def test_cancel_executing_task_returns_409(
         json={"reason": "Too late"},
         headers=operator_headers,
     )
-    assert resp.status_code == 409
+    assert resp.status_code == 200
+    assert resp.json()["status"] == "cancel_requested"
 
 
 @pytest.mark.asyncio

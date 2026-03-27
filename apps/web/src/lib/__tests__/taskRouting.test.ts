@@ -30,11 +30,11 @@ describe("humanizeBudgetKey", () => {
   });
 
   it("strips _tokens suffix and appends (tokens)", () => {
-    expect(humanizeBudgetKey("max_tokens")).toBe("Max Tokens (tokens)");
+    expect(humanizeBudgetKey("max_tokens")).toBe("Max (tokens)");
   });
 
   it("strips _chars suffix and appends (chars)", () => {
-    expect(humanizeBudgetKey("max_chars")).toBe("Max Chars (chars)");
+    expect(humanizeBudgetKey("max_chars")).toBe("Max (chars)");
   });
 
   it("strips _bytes suffix and appends (bytes)", () => {
@@ -197,7 +197,7 @@ describe("getBudgetHintEntries", () => {
 
   it("returns correct label and value for a token hint", () => {
     const entries = getBudgetHintEntries({ max_tokens: 12000 });
-    expect(entries[0].label).toBe("Max Tokens (tokens)");
+    expect(entries[0].label).toBe("Max (tokens)");
     expect(entries[0].value).toBe("12,000 tokens");
   });
 

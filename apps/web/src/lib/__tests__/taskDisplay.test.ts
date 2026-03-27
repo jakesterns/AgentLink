@@ -56,12 +56,12 @@ describe("getDisplayState", () => {
   });
 
   it("pending after one transient failure → 'awaiting_retry'", () => {
-    const task = makeTask({ status: "pending", attempt_count: 1 });
+    const task = makeTask({ status: "pending", attempt_count: 1, last_failure_class: "transient" });
     expect(getDisplayState(task)).toBe("awaiting_retry");
   });
 
   it("pending after multiple failures → 'awaiting_retry'", () => {
-    const task = makeTask({ status: "pending", attempt_count: 3 });
+    const task = makeTask({ status: "pending", attempt_count: 3, last_failure_class: "transient" });
     expect(getDisplayState(task)).toBe("awaiting_retry");
   });
 

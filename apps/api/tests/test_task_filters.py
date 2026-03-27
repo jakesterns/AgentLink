@@ -69,7 +69,7 @@ def open_caps() -> dict:
 async def enroll(client: AsyncClient, payload: dict, caps: dict) -> str:
     """Enroll node + publish capabilities; returns node JWT."""
     resp = await client.post("/nodes/enroll", json=payload)
-    assert resp.status_code == 200
+    assert resp.status_code == 201
     token = resp.json()["enrollment_token"]
     caps_resp = await client.post(
         f"/nodes/{payload['node_id']}/capabilities",

@@ -60,7 +60,7 @@ async def _seed_events(client: AsyncClient, node_payload: dict, count: int) -> N
         payload["node_id"] = f"{node_payload['node_id']}-{i}"
         payload["device_name"] = f"{node_payload['device_name']}-{i}"
         r = await client.post("/nodes/enroll", json=payload)
-        assert r.status_code == 200, f"enroll {i} failed: {r.text}"
+        assert r.status_code == 201, f"enroll {i} failed: {r.text}"
 
 
 async def _all_event_ids(client: AsyncClient, headers: dict) -> list[str]:
@@ -251,9 +251,9 @@ async def test_keyset_respects_action_filter(
     """
     await _seed_events(client, node_payload, 4)
 
-    action = "node_enrolled"
+    action = "node_linked"
 
-    # Reference: all events with action=node_enrolled via offset
+    # Reference: all events with action=node_linked via offset
     ref_resp = await client.get(
         f"/audit/events?action={action}&limit=200",
         headers=operator_headers,
@@ -273,7 +273,7 @@ async def test_keyset_respects_action_filter(
         assert resp.status_code == 200
         body = resp.json()
         for e in body["events"]:
-            assert e["action"] == action, f"unexpected action {e['action']}"
+            assert e["action"] == action, f"unexpected action: {e['action']}"
             keyset_ids.add(e["event_id"])
         cursor = body["next_cursor"]
         if cursor is None:

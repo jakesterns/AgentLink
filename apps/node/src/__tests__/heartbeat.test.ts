@@ -112,7 +112,7 @@ describe("startHeartbeat — immediate emission", () => {
     startHeartbeat(IDENTITY, ENROLLMENT, CONTROL_PLANE_URL, INTERVAL_MS, makeInventory());
 
     // Allow the immediately-fired promise to settle.
-    await vi.runAllTimersAsync();
+    await vi.advanceTimersByTimeAsync(0);
 
     expect(vi.mocked(globalThis.fetch)).toHaveBeenCalledOnce();
   });
@@ -120,7 +120,7 @@ describe("startHeartbeat — immediate emission", () => {
   it("POSTs to /nodes/{node_id}/heartbeat on first emission", async () => {
     mockFetchOk();
     startHeartbeat(IDENTITY, ENROLLMENT, CONTROL_PLANE_URL, INTERVAL_MS, makeInventory());
-    await vi.runAllTimersAsync();
+    await vi.advanceTimersByTimeAsync(0);
 
     const [url] = vi.mocked(globalThis.fetch).mock.calls[0] as [string, RequestInit];
     expect(url).toBe(`${CONTROL_PLANE_URL}/nodes/${IDENTITY.node_id}/heartbeat`);
@@ -133,10 +133,10 @@ describe("startHeartbeat — interval emission", () => {
   it("emits again after intervalMs", async () => {
     mockFetchOk();
     startHeartbeat(IDENTITY, ENROLLMENT, CONTROL_PLANE_URL, INTERVAL_MS, makeInventory());
-    await vi.runAllTimersAsync();
+    await vi.advanceTimersByTimeAsync(0);
 
     vi.advanceTimersByTime(INTERVAL_MS);
-    await vi.runAllTimersAsync();
+    await vi.advanceTimersByTimeAsync(0);
 
     expect(vi.mocked(globalThis.fetch)).toHaveBeenCalledTimes(2);
   });
@@ -144,10 +144,10 @@ describe("startHeartbeat — interval emission", () => {
   it("emits three times after two full intervals", async () => {
     mockFetchOk();
     startHeartbeat(IDENTITY, ENROLLMENT, CONTROL_PLANE_URL, INTERVAL_MS, makeInventory());
-    await vi.runAllTimersAsync();
+    await vi.advanceTimersByTimeAsync(0);
 
     vi.advanceTimersByTime(INTERVAL_MS * 2);
-    await vi.runAllTimersAsync();
+    await vi.advanceTimersByTimeAsync(0);
 
     expect(vi.mocked(globalThis.fetch)).toHaveBeenCalledTimes(3);
   });
@@ -161,12 +161,12 @@ describe("startHeartbeat — stop()", () => {
     const handle = startHeartbeat(
       IDENTITY, ENROLLMENT, CONTROL_PLANE_URL, INTERVAL_MS, makeInventory()
     );
-    await vi.runAllTimersAsync();
+    await vi.advanceTimersByTimeAsync(0);
 
     handle.stop();
 
     vi.advanceTimersByTime(INTERVAL_MS * 3);
-    await vi.runAllTimersAsync();
+    await vi.advanceTimersByTimeAsync(0);
 
     // Only the immediate emission before stop().
     expect(vi.mocked(globalThis.fetch)).toHaveBeenCalledTimes(1);
@@ -179,7 +179,7 @@ describe("startHeartbeat — request shape", () => {
   it("uses POST method", async () => {
     mockFetchOk();
     startHeartbeat(IDENTITY, ENROLLMENT, CONTROL_PLANE_URL, INTERVAL_MS, makeInventory());
-    await vi.runAllTimersAsync();
+    await vi.advanceTimersByTimeAsync(0);
 
     const [, init] = vi.mocked(globalThis.fetch).mock.calls[0] as [string, RequestInit];
     expect(init.method).toBe("POST");
@@ -188,7 +188,7 @@ describe("startHeartbeat — request shape", () => {
   it("sends Content-Type: application/json header", async () => {
     mockFetchOk();
     startHeartbeat(IDENTITY, ENROLLMENT, CONTROL_PLANE_URL, INTERVAL_MS, makeInventory());
-    await vi.runAllTimersAsync();
+    await vi.advanceTimersByTimeAsync(0);
 
     const [, init] = vi.mocked(globalThis.fetch).mock.calls[0] as [string, RequestInit];
     expect((init.headers as Record<string, string>)["Content-Type"]).toBe("application/json");
@@ -197,7 +197,7 @@ describe("startHeartbeat — request shape", () => {
   it("sends Authorization: Bearer header with enrollment token", async () => {
     mockFetchOk();
     startHeartbeat(IDENTITY, ENROLLMENT, CONTROL_PLANE_URL, INTERVAL_MS, makeInventory());
-    await vi.runAllTimersAsync();
+    await vi.advanceTimersByTimeAsync(0);
 
     const [, init] = vi.mocked(globalThis.fetch).mock.calls[0] as [string, RequestInit];
     expect((init.headers as Record<string, string>)["Authorization"]).toBe(
@@ -208,7 +208,7 @@ describe("startHeartbeat — request shape", () => {
   it("payload includes node_id", async () => {
     mockFetchOk();
     startHeartbeat(IDENTITY, ENROLLMENT, CONTROL_PLANE_URL, INTERVAL_MS, makeInventory());
-    await vi.runAllTimersAsync();
+    await vi.advanceTimersByTimeAsync(0);
 
     const [, init] = vi.mocked(globalThis.fetch).mock.calls[0] as [string, RequestInit];
     const body = JSON.parse(init.body as string);
@@ -218,7 +218,7 @@ describe("startHeartbeat — request shape", () => {
   it("payload status is NodeStatus.Online", async () => {
     mockFetchOk();
     startHeartbeat(IDENTITY, ENROLLMENT, CONTROL_PLANE_URL, INTERVAL_MS, makeInventory());
-    await vi.runAllTimersAsync();
+    await vi.advanceTimersByTimeAsync(0);
 
     const [, init] = vi.mocked(globalThis.fetch).mock.calls[0] as [string, RequestInit];
     const body = JSON.parse(init.body as string);
@@ -228,7 +228,7 @@ describe("startHeartbeat — request shape", () => {
   it("payload includes a timestamp ISO string", async () => {
     mockFetchOk();
     startHeartbeat(IDENTITY, ENROLLMENT, CONTROL_PLANE_URL, INTERVAL_MS, makeInventory());
-    await vi.runAllTimersAsync();
+    await vi.advanceTimersByTimeAsync(0);
 
     const [, init] = vi.mocked(globalThis.fetch).mock.calls[0] as [string, RequestInit];
     const body = JSON.parse(init.body as string);
@@ -243,7 +243,7 @@ describe("startHeartbeat — request shape", () => {
       { agent_id: "agent-b", status: "busy" },
     ]);
     startHeartbeat(IDENTITY, ENROLLMENT, CONTROL_PLANE_URL, INTERVAL_MS, inventory);
-    await vi.runAllTimersAsync();
+    await vi.advanceTimersByTimeAsync(0);
 
     const [, init] = vi.mocked(globalThis.fetch).mock.calls[0] as [string, RequestInit];
     const body = JSON.parse(init.body as string);
@@ -254,7 +254,7 @@ describe("startHeartbeat — request shape", () => {
   it("payload agent_statuses is empty when inventory has no agents", async () => {
     mockFetchOk();
     startHeartbeat(IDENTITY, ENROLLMENT, CONTROL_PLANE_URL, INTERVAL_MS, makeInventory());
-    await vi.runAllTimersAsync();
+    await vi.advanceTimersByTimeAsync(0);
 
     const [, init] = vi.mocked(globalThis.fetch).mock.calls[0] as [string, RequestInit];
     const body = JSON.parse(init.body as string);
@@ -270,7 +270,7 @@ describe("startHeartbeat — error handling", () => {
 
     await expect(async () => {
       startHeartbeat(IDENTITY, ENROLLMENT, CONTROL_PLANE_URL, INTERVAL_MS, makeInventory());
-      await vi.runAllTimersAsync();
+      await vi.advanceTimersByTimeAsync(0);
     }).not.toThrow();
   });
 
@@ -288,10 +288,10 @@ describe("startHeartbeat — error handling", () => {
     );
 
     startHeartbeat(IDENTITY, ENROLLMENT, CONTROL_PLANE_URL, INTERVAL_MS, makeInventory());
-    await vi.runAllTimersAsync();
+    await vi.advanceTimersByTimeAsync(0);
 
     vi.advanceTimersByTime(INTERVAL_MS);
-    await vi.runAllTimersAsync();
+    await vi.advanceTimersByTimeAsync(0);
 
     expect(callCount).toBe(2);
   });
@@ -301,7 +301,7 @@ describe("startHeartbeat — error handling", () => {
 
     await expect(async () => {
       startHeartbeat(IDENTITY, ENROLLMENT, CONTROL_PLANE_URL, INTERVAL_MS, makeInventory());
-      await vi.runAllTimersAsync();
+      await vi.advanceTimersByTimeAsync(0);
     }).not.toThrow();
   });
 });

@@ -41,9 +41,9 @@ describe("truncateInstruction", () => {
   });
 
   it("breaks at a word boundary when a space falls in the last 20 %", () => {
-    // "aaa...aaa word rest" — space just before the limit
+    // "aaa...aaa word-rest" — single space just before the limit, no other spaces within window
     const prefix = "a".repeat(INSTRUCTION_PREVIEW_LEN - 5);
-    const str = prefix + " word rest of the text here";
+    const str = prefix + " wordrestofthetexthere";
     const result = truncateInstruction(str);
     expect(result.truncated).toBe(true);
     // Should cut at the space, not mid-word
@@ -154,9 +154,10 @@ describe("formatContextValue", () => {
   });
 
   it("collapses a long array to '[N items]'", () => {
-    const arr = Array.from({ length: 20 }, (_, i) => `item-${i}`);
+    // 30 items produce ~291 chars of JSON which exceeds the 200-char default limit
+    const arr = Array.from({ length: 30 }, (_, i) => `item-${i}`);
     const result = formatContextValue(arr);
-    expect(result).toBe("[20 items]");
+    expect(result).toBe("[30 items]");
   });
 
   it("uses singular 'item' for a single-element array that is too long", () => {

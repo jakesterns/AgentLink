@@ -19,6 +19,8 @@ Tests:
 Run: pytest apps/api/tests/test_retry_provenance.py -v
 """
 
+from unittest.mock import patch
+
 import pytest
 from httpx import AsyncClient
 
@@ -26,7 +28,6 @@ from httpx import AsyncClient
 
 NODE_ID = "prov-test-node"
 AGENT_ID = "prov-agent-001"
-NODE_HEADERS = {"Authorization": f"Bearer {NODE_ID}"}
 
 
 @pytest.fixture
@@ -65,11 +66,14 @@ def agent_payload() -> dict:
     }
 
 
-async def enroll_and_publish(client: AsyncClient, enroll_payload: dict, agent_payload: dict) -> None:
+async def enroll_and_publish(client: AsyncClient, enroll_payload: dict, agent_payload: dict) -> str:
     resp = await client.post("/nodes/enroll", json=enroll_payload)
     assert resp.status_code == 201, resp.text
-    resp = await client.post(f"/nodes/{NODE_ID}/capabilities", json=agent_payload, headers=NODE_HEADERS)
+    token = resp.json()["enrollment_token"]
+    node_headers = {"Authorization": f"Bearer {token}"}
+    resp = await client.post(f"/nodes/{NODE_ID}/capabilities", json=agent_payload, headers=node_headers)
     assert resp.status_code == 200, resp.text
+    return token
 
 
 async def create_task(client: AsyncClient) -> str:
@@ -100,41 +104,44 @@ async def create_single_attempt_task(client: AsyncClient) -> str:
     return resp.json()["task_id"]
 
 
-async def claim_task(client: AsyncClient, task_id: str) -> None:
-    resp = await client.post("/tasks/claim", headers=NODE_HEADERS)
+async def claim_task(client: AsyncClient, task_id: str, node_headers: dict) -> None:
+    resp = await client.post(f"/tasks/{task_id}/claim", headers=node_headers)
     assert resp.status_code == 200
     assert resp.json()["task_id"] == task_id
 
 
-async def submit_transient_failure(client: AsyncClient, task_id: str) -> None:
-    resp = await client.post(
-        f"/tasks/{task_id}/result",
-        json={"status": "failed", "error": {"code": "ERR_TRANSIENT", "message": "transient"}, "failure_class": "transient"},
-        headers=NODE_HEADERS,
-    )
+async def submit_transient_failure(client: AsyncClient, task_id: str, node_headers: dict) -> None:
+    with patch("app.db.repository.settings") as mock_settings:
+        mock_settings.retry_base_delay_seconds = 0
+        mock_settings.retry_max_delay_seconds = 0
+        resp = await client.post(
+            f"/tasks/{task_id}/result",
+            json={"status": "failed", "error": {"code": "ERR_TRANSIENT", "message": "transient"}, "failure_class": "transient"},
+            headers=node_headers,
+        )
     assert resp.status_code == 200
 
 
-async def submit_terminal_failure(client: AsyncClient, task_id: str) -> None:
+async def submit_terminal_failure(client: AsyncClient, task_id: str, node_headers: dict) -> None:
     resp = await client.post(
         f"/tasks/{task_id}/result",
         json={"status": "failed", "error": {"code": "ERR_TERMINAL", "message": "terminal"}, "failure_class": "terminal"},
-        headers=NODE_HEADERS,
+        headers=node_headers,
     )
     assert resp.status_code == 200
 
 
-async def submit_success(client: AsyncClient, task_id: str) -> None:
+async def submit_success(client: AsyncClient, task_id: str, node_headers: dict) -> None:
     resp = await client.post(
         f"/tasks/{task_id}/result",
         json={"status": "completed", "artifacts": []},
-        headers=NODE_HEADERS,
+        headers=node_headers,
     )
     assert resp.status_code == 200
 
 
 async def get_operator_token(client: AsyncClient) -> str:
-    resp = await client.post("/operator/login", json={"password": "dev-operator-secret"})
+    resp = await client.post("/operator/login", json={"operator_id": "test-operator", "api_key": "dev-operator-key-change-in-production"})
     assert resp.status_code == 200
     return resp.json()["token"]
 
@@ -155,7 +162,7 @@ async def test_new_task_has_null_retry_origin(
     agent_payload: dict,
 ) -> None:
     """Freshly created task has retry_origin=null."""
-    await enroll_and_publish(client, enroll_payload, agent_payload)
+    await enroll_and_publish(client, enroll_payload, agent_payload)  # token not needed here
     task_id = await create_task(client)
     task = await get_task(client, task_id)
     assert task["retry_origin"] is None
@@ -168,11 +175,12 @@ async def test_automatic_requeue_sets_retry_origin_automatic(
     agent_payload: dict,
 ) -> None:
     """Transient failure requeue sets retry_origin='automatic'."""
-    await enroll_and_publish(client, enroll_payload, agent_payload)
+    token = await enroll_and_publish(client, enroll_payload, agent_payload)
+    node_headers = {"Authorization": f"Bearer {token}"}
     task_id = await create_task(client)
 
-    await claim_task(client, task_id)
-    await submit_transient_failure(client, task_id)
+    await claim_task(client, task_id, node_headers)
+    await submit_transient_failure(client, task_id, node_headers)
 
     task = await get_task(client, task_id)
     assert task["status"] == "pending"
@@ -186,11 +194,12 @@ async def test_manual_retry_sets_retry_origin_manual(
     agent_payload: dict,
 ) -> None:
     """Operator manual retry sets retry_origin='manual'."""
-    await enroll_and_publish(client, enroll_payload, agent_payload)
+    token = await enroll_and_publish(client, enroll_payload, agent_payload)
+    node_headers = {"Authorization": f"Bearer {token}"}
     task_id = await create_single_attempt_task(client)
 
-    await claim_task(client, task_id)
-    await submit_terminal_failure(client, task_id)
+    await claim_task(client, task_id, node_headers)
+    await submit_terminal_failure(client, task_id, node_headers)
 
     token = await get_operator_token(client)
     resp = await client.post(
@@ -212,14 +221,15 @@ async def test_retry_origin_preserved_through_executing(
     agent_payload: dict,
 ) -> None:
     """retry_origin is preserved when the task is claimed (pending → executing)."""
-    await enroll_and_publish(client, enroll_payload, agent_payload)
+    token = await enroll_and_publish(client, enroll_payload, agent_payload)
+    node_headers = {"Authorization": f"Bearer {token}"}
     task_id = await create_task(client)
 
-    await claim_task(client, task_id)
-    await submit_transient_failure(client, task_id)
+    await claim_task(client, task_id, node_headers)
+    await submit_transient_failure(client, task_id, node_headers)
 
     # Claim again (retry attempt)
-    claim_resp = await client.post("/tasks/claim", headers=NODE_HEADERS)
+    claim_resp = await client.post(f"/tasks/{task_id}/claim", headers=node_headers)
     assert claim_resp.status_code == 200
 
     task = await get_task(client, task_id)
@@ -234,16 +244,17 @@ async def test_successful_completion_clears_retry_origin(
     agent_payload: dict,
 ) -> None:
     """retry_origin is cleared (null) when the task completes successfully."""
-    await enroll_and_publish(client, enroll_payload, agent_payload)
+    token = await enroll_and_publish(client, enroll_payload, agent_payload)
+    node_headers = {"Authorization": f"Bearer {token}"}
     task_id = await create_task(client)
 
-    await claim_task(client, task_id)
-    await submit_transient_failure(client, task_id)
+    await claim_task(client, task_id, node_headers)
+    await submit_transient_failure(client, task_id, node_headers)
 
     # Re-claim and succeed
-    claim_resp = await client.post("/tasks/claim", headers=NODE_HEADERS)
+    claim_resp = await client.post(f"/tasks/{task_id}/claim", headers=node_headers)
     assert claim_resp.status_code == 200
-    await submit_success(client, task_id)
+    await submit_success(client, task_id, node_headers)
 
     task = await get_task(client, task_id)
     assert task["status"] == "completed"
@@ -257,17 +268,18 @@ async def test_terminal_failure_clears_retry_origin(
     agent_payload: dict,
 ) -> None:
     """retry_origin is cleared (null) on a terminal failure outcome."""
-    await enroll_and_publish(client, enroll_payload, agent_payload)
+    token = await enroll_and_publish(client, enroll_payload, agent_payload)
+    node_headers = {"Authorization": f"Bearer {token}"}
     task_id = await create_task(client)
 
     # First attempt: transient requeue
-    await claim_task(client, task_id)
-    await submit_transient_failure(client, task_id)
+    await claim_task(client, task_id, node_headers)
+    await submit_transient_failure(client, task_id, node_headers)
 
     # Second attempt: terminal failure
-    claim_resp = await client.post("/tasks/claim", headers=NODE_HEADERS)
+    claim_resp = await client.post(f"/tasks/{task_id}/claim", headers=node_headers)
     assert claim_resp.status_code == 200
-    await submit_terminal_failure(client, task_id)
+    await submit_terminal_failure(client, task_id, node_headers)
 
     task = await get_task(client, task_id)
     assert task["status"] == "failed"
@@ -281,12 +293,13 @@ async def test_cancel_pending_task_with_retry_origin_clears_it(
     agent_payload: dict,
 ) -> None:
     """Cancelling a pending task that has retry_origin='automatic' clears it."""
-    await enroll_and_publish(client, enroll_payload, agent_payload)
+    token = await enroll_and_publish(client, enroll_payload, agent_payload)
+    node_headers = {"Authorization": f"Bearer {token}"}
     task_id = await create_task(client)
 
     # Trigger automatic requeue
-    await claim_task(client, task_id)
-    await submit_transient_failure(client, task_id)
+    await claim_task(client, task_id, node_headers)
+    await submit_transient_failure(client, task_id, node_headers)
 
     task = await get_task(client, task_id)
     assert task["retry_origin"] == "automatic"
@@ -300,7 +313,9 @@ async def test_cancel_pending_task_with_retry_origin_clears_it(
     )
     assert resp.status_code == 200
     assert resp.json()["status"] == "cancelled"
-    assert resp.json()["retry_origin"] is None
+    # Fetch the task to check retry_origin was cleared
+    task_after = await get_task(client, task_id)
+    assert task_after["retry_origin"] is None
 
 
 @pytest.mark.anyio
@@ -310,15 +325,16 @@ async def test_request_cancel_clears_retry_origin(
     agent_payload: dict,
 ) -> None:
     """request_cancel (executing → cancel_requested) clears retry_origin."""
-    await enroll_and_publish(client, enroll_payload, agent_payload)
+    token = await enroll_and_publish(client, enroll_payload, agent_payload)
+    node_headers = {"Authorization": f"Bearer {token}"}
     task_id = await create_task(client)
 
     # Trigger automatic requeue
-    await claim_task(client, task_id)
-    await submit_transient_failure(client, task_id)
+    await claim_task(client, task_id, node_headers)
+    await submit_transient_failure(client, task_id, node_headers)
 
     # Re-claim
-    claim_resp = await client.post("/tasks/claim", headers=NODE_HEADERS)
+    claim_resp = await client.post(f"/tasks/{task_id}/claim", headers=node_headers)
     assert claim_resp.status_code == 200
 
     # Request cancel while executing
@@ -330,7 +346,9 @@ async def test_request_cancel_clears_retry_origin(
     )
     assert resp.status_code == 200
     assert resp.json()["status"] == "cancel_requested"
-    assert resp.json()["retry_origin"] is None
+    # Fetch the task to check retry_origin was cleared
+    task_after = await get_task(client, task_id)
+    assert task_after["retry_origin"] is None
 
 
 @pytest.mark.anyio
@@ -340,13 +358,14 @@ async def test_manual_retry_after_auto_retry_updates_origin(
     agent_payload: dict,
 ) -> None:
     """Manual retry after auto-requeue exhaustion updates retry_origin to 'manual'."""
-    await enroll_and_publish(client, enroll_payload, agent_payload)
+    token = await enroll_and_publish(client, enroll_payload, agent_payload)
+    node_headers = {"Authorization": f"Bearer {token}"}
     # Single attempt so transient failure → exhausted (failed)
     task_id = await create_single_attempt_task(client)
 
     # Claim and fail (attempt_count=1 == max_attempts=1 → exhausted → failed)
-    await claim_task(client, task_id)
-    await submit_transient_failure(client, task_id)
+    await claim_task(client, task_id, node_headers)
+    await submit_transient_failure(client, task_id, node_headers)
 
     task = await get_task(client, task_id)
     assert task["status"] == "failed"
@@ -371,12 +390,13 @@ async def test_auto_retry_after_manual_retry_updates_origin(
     agent_payload: dict,
 ) -> None:
     """Automatic requeue after a manual retry updates retry_origin back to 'automatic'."""
-    await enroll_and_publish(client, enroll_payload, agent_payload)
+    token = await enroll_and_publish(client, enroll_payload, agent_payload)
+    node_headers = {"Authorization": f"Bearer {token}"}
     # max_attempts=3 → allows both manual retry and transient auto-requeue
     task_id = await create_task(client)
 
-    await claim_task(client, task_id)
-    await submit_terminal_failure(client, task_id)
+    await claim_task(client, task_id, node_headers)
+    await submit_terminal_failure(client, task_id, node_headers)
 
     # Operator manually retries the failed task
     token = await get_operator_token(client)
@@ -389,8 +409,8 @@ async def test_auto_retry_after_manual_retry_updates_origin(
     assert task["retry_origin"] == "manual"
 
     # Node claims and hits a transient failure → auto requeue
-    await claim_task(client, task_id)
-    await submit_transient_failure(client, task_id)
+    await claim_task(client, task_id, node_headers)
+    await submit_transient_failure(client, task_id, node_headers)
 
     task = await get_task(client, task_id)
     assert task["status"] == "pending"
@@ -404,7 +424,8 @@ async def test_retry_exhaustion_clears_retry_origin(
     agent_payload: dict,
 ) -> None:
     """Transient failure exhaustion (attempt_count == max_attempts) clears retry_origin."""
-    await enroll_and_publish(client, enroll_payload, agent_payload)
+    token = await enroll_and_publish(client, enroll_payload, agent_payload)
+    node_headers = {"Authorization": f"Bearer {token}"}
     # max_attempts=2 → will exhaust after 2nd transient failure
     resp = await client.post(
         "/tasks",
@@ -419,15 +440,15 @@ async def test_retry_exhaustion_clears_retry_origin(
     task_id = resp.json()["task_id"]
 
     # Attempt 1 → transient → requeue
-    await claim_task(client, task_id)
-    await submit_transient_failure(client, task_id)
+    await claim_task(client, task_id, node_headers)
+    await submit_transient_failure(client, task_id, node_headers)
     task = await get_task(client, task_id)
     assert task["retry_origin"] == "automatic"
 
     # Attempt 2 → transient → exhausted → failed
-    claim_resp = await client.post("/tasks/claim", headers=NODE_HEADERS)
+    claim_resp = await client.post(f"/tasks/{task_id}/claim", headers=node_headers)
     assert claim_resp.status_code == 200
-    await submit_transient_failure(client, task_id)
+    await submit_transient_failure(client, task_id, node_headers)
 
     task = await get_task(client, task_id)
     assert task["status"] == "failed"
@@ -442,7 +463,7 @@ async def test_retry_origin_field_always_present_in_response(
     agent_payload: dict,
 ) -> None:
     """retry_origin key is always present in task API responses (null for fresh tasks)."""
-    await enroll_and_publish(client, enroll_payload, agent_payload)
+    await enroll_and_publish(client, enroll_payload, agent_payload)  # token not needed here
     task_id = await create_task(client)
 
     # Check field present from creation
@@ -452,7 +473,7 @@ async def test_retry_origin_field_always_present_in_response(
     # Check in list response
     list_resp = await client.get("/tasks?limit=10")
     assert list_resp.status_code == 200
-    tasks = list_resp.json()
+    tasks = list_resp.json()["tasks"]
     matching = [t for t in tasks if t["task_id"] == task_id]
     assert len(matching) == 1
     assert "retry_origin" in matching[0]

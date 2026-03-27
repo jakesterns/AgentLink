@@ -85,7 +85,7 @@ async def node_token(client: AsyncClient) -> str:
         },
     )
     assert resp.status_code == 201, resp.text
-    return resp.json()["token"]
+    return resp.json()["enrollment_token"]
 
 
 # ── Agent addition ─────────────────────────────────────────────────────────────
@@ -204,9 +204,9 @@ async def test_last_discovered_at_set_from_published_at(client: AsyncClient, nod
     # last_discovered_at should reflect the publish time (timezone-aware comparison)
     lda = agents[0]["last_discovered_at"]
     assert lda is not None
-    # Normalize and compare dates (API may return UTC variant)
-    lda_dt = datetime.fromisoformat(lda.replace("Z", "+00:00"))
-    expected_dt = datetime.fromisoformat(published_at)
+    # Normalize and compare dates (API may return UTC variant; strip tz for comparison)
+    lda_dt = datetime.fromisoformat(lda.replace("Z", "")).replace(tzinfo=None)
+    expected_dt = datetime.fromisoformat(published_at).replace(tzinfo=None)
     assert abs((lda_dt - expected_dt).total_seconds()) < 2
 
 
@@ -230,8 +230,8 @@ async def test_last_discovered_at_updated_on_republish(client: AsyncClient, node
     get_resp = await client.get(f"/nodes/{NODE_ID}/agents")
     agents = get_resp.json()
     assert len(agents) == 1
-    lda_dt = datetime.fromisoformat(agents[0]["last_discovered_at"].replace("Z", "+00:00"))
-    t2_dt = datetime.fromisoformat(t2)
+    lda_dt = datetime.fromisoformat(agents[0]["last_discovered_at"].replace("Z", "")).replace(tzinfo=None)
+    t2_dt = datetime.fromisoformat(t2).replace(tzinfo=None)
     # last_discovered_at should be the *later* time
     assert abs((lda_dt - t2_dt).total_seconds()) < 2
 

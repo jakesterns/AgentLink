@@ -25,19 +25,42 @@ from unittest.mock import AsyncMock, patch
 
 # ── Constants ──────────────────────────────────────────────────────────────────
 
-OPERATOR_HEADERS_STATIC = {"Authorization": "Bearer dev-operator-key-change-in-production"}
-
 # ── Fixtures ───────────────────────────────────────────────────────────────────
+
+NODE_ID = "cancel-test-node"
 
 
 @pytest.fixture
 def enroll_payload() -> dict:
     return {
-        "node_id": "cancel-test-node",
+        "node_id": NODE_ID,
         "device_name": "cancel-machine",
         "platform": "linux",
         "hardware_profile": {},
-        "agentlink_version": "0.1.0",
+        "version": "0.1.0",
+        "public_key": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAtest\n-----END PUBLIC KEY-----",
+    }
+
+
+@pytest.fixture
+def open_caps() -> dict:
+    return {
+        "capabilities": [],
+        "agents": [
+            {
+                "agent_id": "cancel-open-agent",
+                "node_id": NODE_ID,
+                "display_name": "Cancel Test Agent",
+                "runtime_type": "generic_rest",
+                "capabilities": [],
+                "input_modes": ["text"],
+                "output_modes": ["text"],
+                "supported_task_categories": ["summarise"],
+                "requires_approval": False,
+                "status": "available",
+            }
+        ],
+        "published_at": "2026-01-01T00:00:00Z",
     }
 
 
@@ -52,9 +75,28 @@ def task_payload() -> dict:
     }
 
 
-async def enroll_and_get_token(client: AsyncClient, payload: dict) -> str:
-    """Helper: enroll a node and return its JWT."""
+async def enroll_and_get_token(client: AsyncClient, payload: dict, caps: dict | None = None) -> str:
+    """Helper: enroll a node, optionally publish capabilities, and return its JWT."""
     resp = await client.post("/nodes/enroll", json=payload)
+    assert resp.status_code == 201, resp.text
+    token = resp.json()["enrollment_token"]
+    if caps is not None:
+        node_headers = {"Authorization": f"Bearer {token}"}
+        cap_resp = await client.post(
+            f"/nodes/{payload['node_id']}/capabilities",
+            json=caps,
+            headers=node_headers,
+        )
+        assert cap_resp.status_code == 200, cap_resp.text
+    return token
+
+
+async def get_operator_token(client: AsyncClient) -> str:
+    """Helper: get operator JWT."""
+    resp = await client.post(
+        "/operator/login",
+        json={"operator_id": "test-operator", "api_key": "dev-operator-key-change-in-production"},
+    )
     assert resp.status_code == 200, resp.text
     return resp.json()["token"]
 
@@ -80,9 +122,10 @@ async def claim_task(client: AsyncClient, task_id: str, node_token: str) -> None
 
 
 @pytest.mark.asyncio
-async def test_cancel_pending_task(client: AsyncClient, enroll_payload, task_payload):
+async def test_cancel_pending_task(client: AsyncClient, enroll_payload, open_caps, task_payload):
     """Cancelling a pending task sets it to cancelled immediately."""
-    await enroll_and_get_token(client, enroll_payload)
+    await enroll_and_get_token(client, enroll_payload, open_caps)
+    op_headers = {"Authorization": f"Bearer {await get_operator_token(client)}"}
 
     resp = await client.post("/tasks", json=task_payload)
     assert resp.status_code == 201
@@ -91,16 +134,18 @@ async def test_cancel_pending_task(client: AsyncClient, enroll_payload, task_pay
 
     cancel_resp = await client.post(
         f"/tasks/{task_id}/cancel",
-        headers=OPERATOR_HEADERS_STATIC,
+        json={},
+        headers=op_headers,
     )
     assert cancel_resp.status_code == 200, cancel_resp.text
     assert cancel_resp.json()["status"] == "cancelled"
 
 
 @pytest.mark.asyncio
-async def test_cancel_pending_approval_task(client: AsyncClient, enroll_payload):
+async def test_cancel_pending_approval_task(client: AsyncClient, enroll_payload, open_caps):
     """Cancelling a pending_approval task sets it to cancelled immediately."""
-    await enroll_and_get_token(client, enroll_payload)
+    await enroll_and_get_token(client, enroll_payload, open_caps)
+    op_headers = {"Authorization": f"Bearer {await get_operator_token(client)}"}
 
     # Force requires_approval by creating a task whose agent requires it (patch policy)
     with patch("app.routers.tasks.evaluate_policy") as mock_policy:
@@ -128,16 +173,18 @@ async def test_cancel_pending_approval_task(client: AsyncClient, enroll_payload)
 
     cancel_resp = await client.post(
         f"/tasks/{task_id}/cancel",
-        headers=OPERATOR_HEADERS_STATIC,
+        json={},
+        headers=op_headers,
     )
     assert cancel_resp.status_code == 200, cancel_resp.text
     assert cancel_resp.json()["status"] == "cancelled"
 
 
 @pytest.mark.asyncio
-async def test_cancel_terminal_task_returns_409(client: AsyncClient, enroll_payload, task_payload):
+async def test_cancel_terminal_task_returns_409(client: AsyncClient, enroll_payload, open_caps, task_payload):
     """Cancelling a completed task returns 409 (terminal state)."""
-    node_token = await enroll_and_get_token(client, enroll_payload)
+    node_token = await enroll_and_get_token(client, enroll_payload, open_caps)
+    op_headers = {"Authorization": f"Bearer {await get_operator_token(client)}"}
 
     resp = await client.post("/tasks", json=task_payload)
     assert resp.status_code == 201
@@ -154,7 +201,8 @@ async def test_cancel_terminal_task_returns_409(client: AsyncClient, enroll_payl
 
     cancel_resp = await client.post(
         f"/tasks/{task_id}/cancel",
-        headers=OPERATOR_HEADERS_STATIC,
+        json={},
+        headers=op_headers,
     )
     assert cancel_resp.status_code == 409
 
@@ -164,10 +212,11 @@ async def test_cancel_terminal_task_returns_409(client: AsyncClient, enroll_payl
 
 @pytest.mark.asyncio
 async def test_cancel_executing_task_sets_cancel_requested(
-    client: AsyncClient, enroll_payload, task_payload
+    client: AsyncClient, enroll_payload, open_caps, task_payload
 ):
     """Cancelling an executing task moves it to cancel_requested (not direct cancelled)."""
-    node_token = await enroll_and_get_token(client, enroll_payload)
+    node_token = await enroll_and_get_token(client, enroll_payload, open_caps)
+    op_headers = {"Authorization": f"Bearer {await get_operator_token(client)}"}
 
     resp = await client.post("/tasks", json=task_payload)
     assert resp.status_code == 201
@@ -184,7 +233,8 @@ async def test_cancel_executing_task_sets_cancel_requested(
 
     cancel_resp = await client.post(
         f"/tasks/{task_id}/cancel",
-        headers=OPERATOR_HEADERS_STATIC,
+        json={},
+        headers=op_headers,
     )
     assert cancel_resp.status_code == 200, cancel_resp.text
     assert cancel_resp.json()["status"] == "cancel_requested"
@@ -192,16 +242,17 @@ async def test_cancel_executing_task_sets_cancel_requested(
 
 @pytest.mark.asyncio
 async def test_cancel_executing_emits_cancel_requested_audit(
-    client: AsyncClient, enroll_payload, task_payload, operator_headers
+    client: AsyncClient, enroll_payload, open_caps, task_payload, operator_headers
 ):
     """Cancelling an executing task emits a task_cancel_requested audit event."""
-    node_token = await enroll_and_get_token(client, enroll_payload)
+    node_token = await enroll_and_get_token(client, enroll_payload, open_caps)
+    op_headers = {"Authorization": f"Bearer {await get_operator_token(client)}"}
 
     resp = await client.post("/tasks", json=task_payload)
     task_id = resp.json()["task_id"]
     await claim_task(client, task_id, node_token)
 
-    await client.post(f"/tasks/{task_id}/cancel", headers=OPERATOR_HEADERS_STATIC)
+    await client.post(f"/tasks/{task_id}/cancel", json={}, headers=op_headers)
 
     audit_resp = await client.get(
         "/audit/events",
@@ -215,17 +266,18 @@ async def test_cancel_executing_emits_cancel_requested_audit(
 
 @pytest.mark.asyncio
 async def test_node_submits_cancelled_from_cancel_requested(
-    client: AsyncClient, enroll_payload, task_payload
+    client: AsyncClient, enroll_payload, open_caps, task_payload
 ):
     """Node acknowledging cancellation: cancel_requested → cancelled."""
-    node_token = await enroll_and_get_token(client, enroll_payload)
+    node_token = await enroll_and_get_token(client, enroll_payload, open_caps)
+    op_headers = {"Authorization": f"Bearer {await get_operator_token(client)}"}
 
     resp = await client.post("/tasks", json=task_payload)
     task_id = resp.json()["task_id"]
     await claim_task(client, task_id, node_token)
 
     # Move to cancel_requested
-    await client.post(f"/tasks/{task_id}/cancel", headers=OPERATOR_HEADERS_STATIC)
+    await client.post(f"/tasks/{task_id}/cancel", json={}, headers=op_headers)
 
     # Node submits cancelled result
     result_resp = await client.post(
@@ -239,16 +291,17 @@ async def test_node_submits_cancelled_from_cancel_requested(
 
 @pytest.mark.asyncio
 async def test_node_submits_completed_from_cancel_requested_race(
-    client: AsyncClient, enroll_payload, task_payload
+    client: AsyncClient, enroll_payload, open_caps, task_payload
 ):
     """Race: node finishes before noticing cancel — cancel_requested → completed accepted."""
-    node_token = await enroll_and_get_token(client, enroll_payload)
+    node_token = await enroll_and_get_token(client, enroll_payload, open_caps)
+    op_headers = {"Authorization": f"Bearer {await get_operator_token(client)}"}
 
     resp = await client.post("/tasks", json=task_payload)
     task_id = resp.json()["task_id"]
     await claim_task(client, task_id, node_token)
 
-    await client.post(f"/tasks/{task_id}/cancel", headers=OPERATOR_HEADERS_STATIC)
+    await client.post(f"/tasks/{task_id}/cancel", json={}, headers=op_headers)
 
     # Node submits completed despite cancel (finished before noticing)
     result_resp = await client.post(
@@ -262,16 +315,17 @@ async def test_node_submits_completed_from_cancel_requested_race(
 
 @pytest.mark.asyncio
 async def test_node_submits_failed_from_cancel_requested_race(
-    client: AsyncClient, enroll_payload, task_payload
+    client: AsyncClient, enroll_payload, open_caps, task_payload
 ):
     """Race: node fails before noticing cancel — cancel_requested → failed accepted."""
-    node_token = await enroll_and_get_token(client, enroll_payload)
+    node_token = await enroll_and_get_token(client, enroll_payload, open_caps)
+    op_headers = {"Authorization": f"Bearer {await get_operator_token(client)}"}
 
     resp = await client.post("/tasks", json=task_payload)
     task_id = resp.json()["task_id"]
     await claim_task(client, task_id, node_token)
 
-    await client.post(f"/tasks/{task_id}/cancel", headers=OPERATOR_HEADERS_STATIC)
+    await client.post(f"/tasks/{task_id}/cancel", json={}, headers=op_headers)
 
     result_resp = await client.post(
         f"/tasks/{task_id}/result",
@@ -288,10 +342,10 @@ async def test_node_submits_failed_from_cancel_requested_race(
 
 @pytest.mark.asyncio
 async def test_node_cannot_submit_cancelled_from_executing(
-    client: AsyncClient, enroll_payload, task_payload
+    client: AsyncClient, enroll_payload, open_caps, task_payload
 ):
     """Node cannot submit cancelled directly from executing (must go through cancel_requested)."""
-    node_token = await enroll_and_get_token(client, enroll_payload)
+    node_token = await enroll_and_get_token(client, enroll_payload, open_caps)
 
     resp = await client.post("/tasks", json=task_payload)
     task_id = resp.json()["task_id"]
@@ -309,16 +363,17 @@ async def test_node_cannot_submit_cancelled_from_executing(
 
 @pytest.mark.asyncio
 async def test_node_cannot_claim_cancel_requested_task(
-    client: AsyncClient, enroll_payload, task_payload
+    client: AsyncClient, enroll_payload, open_caps, task_payload
 ):
     """A second node cannot claim a task that is already in cancel_requested state."""
-    node_token = await enroll_and_get_token(client, enroll_payload)
+    node_token = await enroll_and_get_token(client, enroll_payload, open_caps)
+    op_headers = {"Authorization": f"Bearer {await get_operator_token(client)}"}
 
     resp = await client.post("/tasks", json=task_payload)
     task_id = resp.json()["task_id"]
     await claim_task(client, task_id, node_token)
 
-    await client.post(f"/tasks/{task_id}/cancel", headers=OPERATOR_HEADERS_STATIC)
+    await client.post(f"/tasks/{task_id}/cancel", json={}, headers=op_headers)
 
     # Try to re-claim (simulates a second node or stale poll)
     claim_resp = await client.post(

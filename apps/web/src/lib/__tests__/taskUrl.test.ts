@@ -530,7 +530,7 @@ describe("taskDetailUrl", () => {
   it("task ID with dashes and special chars is preserved as path segment", () => {
     const id = "task-uuid-12345";
     expect(taskDetailUrl(id)).toBe(`/tasks/${id}`);
-    expect(taskDetailUrl(id, "/tasks")).toStartWith(`/tasks/${id}`);
+    expect(taskDetailUrl(id, "/tasks")).toMatch(new RegExp(`^/tasks/${id}`));
   });
 });
 

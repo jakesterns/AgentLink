@@ -320,7 +320,7 @@ describe("getTaskDetailSections — failure/retry section", () => {
     const sections = getTaskDetailSections(task);
     const field = sections.flatMap((s) => s.fields).find((f) => f.label === "Error");
     expect(field?.value.length).toBeLessThanOrEqual(202); // 200 + "…"
-    expect(field?.value).toEndWith("…");
+    expect(field?.value).toMatch(/…$/);
   });
 
   it("omits retry section fields that are not present on the task", () => {
@@ -361,7 +361,7 @@ describe("getTaskDetailSections — operator note section", () => {
     const sections = getTaskDetailSections(task);
     const noteSection = sections.find((s) => s.title === "Operator Note");
     expect(noteSection?.fields[0].value.length).toBeLessThanOrEqual(302);
-    expect(noteSection?.fields[0].value).toEndWith("…");
+    expect(noteSection?.fields[0].value).toMatch(/…$/);
   });
 });
 

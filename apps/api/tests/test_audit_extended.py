@@ -381,7 +381,7 @@ async def test_filter_by_action_node_linked(
         headers=operator_headers,
     )
     assert resp.status_code == 200
-    events = resp.json()
+    events = resp.json()["events"]
     assert len(events) >= 1
     assert all(e["action"] == "node_linked" for e in events)
 
@@ -407,7 +407,7 @@ async def test_filter_by_action_agent_exposed(
         headers=operator_headers,
     )
     assert resp.status_code == 200
-    events = resp.json()
+    events = resp.json()["events"]
     assert len(events) >= 1
     assert all(e["action"] == "agent_exposed" for e in events)
 
@@ -448,6 +448,6 @@ async def test_filter_by_action_artifact_transferred(
         headers=operator_headers,
     )
     assert resp.status_code == 200
-    events = resp.json()
+    events = resp.json()["events"]
     assert len(events) >= 1
     assert all(e["action"] == "artifact_transferred" for e in events)

@@ -152,8 +152,8 @@ describe("loadOrCreateIdentity — missing private key", () => {
       /private key is missing/i
     );
 
-    // Error message should include the node identity path.
-    expect(() => loadOrCreateIdentity(tmpDir)).toThrow(identity.node_id === undefined ? "" : "");
+    // Error message should include the private key file path.
+    expect(() => loadOrCreateIdentity(tmpDir)).toThrow("node.key");
   });
 
   it("error message mentions how to reset", () => {

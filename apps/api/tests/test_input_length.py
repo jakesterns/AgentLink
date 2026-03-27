@@ -35,8 +35,6 @@ NOTE_MAX = 1000
 
 NODE_ID = "il-test-node"
 AGENT_ID = "il-test-agent"
-NODE_HEADERS = {"Authorization": f"Bearer {NODE_ID}"}
-OP_HEADERS = {"Authorization": "Bearer test-operator-token"}
 
 # ── Shared helpers ─────────────────────────────────────────────────────────────
 
@@ -55,9 +53,12 @@ def enroll_payload() -> dict:
     }
 
 
-async def _enroll_and_publish(client: AsyncClient, enroll_payload: dict) -> None:
+async def _enroll_and_publish(client: AsyncClient, enroll_payload: dict) -> tuple[dict, dict]:
+    """Enroll node, publish agent; return (node_headers, op_headers)."""
     r = await client.post("/nodes/enroll", json=enroll_payload)
-    assert r.status_code == 200
+    assert r.status_code == 201, f"enroll failed: {r.text}"
+    token = r.json()["enrollment_token"]
+    node_headers = {"Authorization": f"Bearer {token}"}
     r = await client.post(
         f"/nodes/{NODE_ID}/capabilities",
         json={
@@ -78,14 +79,21 @@ async def _enroll_and_publish(client: AsyncClient, enroll_payload: dict) -> None
             ],
             "published_at": "2026-01-01T00:00:00Z",
         },
-        headers=NODE_HEADERS,
+        headers=node_headers,
     )
     assert r.status_code == 200
+    op_resp = await client.post(
+        "/operator/login",
+        json={"operator_id": "test-operator", "api_key": "dev-operator-key-change-in-production"},
+    )
+    assert op_resp.status_code == 200
+    op_headers = {"Authorization": f"Bearer {op_resp.json()['token']}"}
+    return node_headers, op_headers
 
 
 async def _create_task(client: AsyncClient, instruction: str = "go", **kwargs) -> dict:
     r = await client.post(
-        "/tasks/",
+        "/tasks",
         json={
             "task_type": "research",
             "requester_node_id": NODE_ID,
@@ -165,9 +173,9 @@ async def test_post_tasks_instruction_at_limit_succeeds(
     async_client: AsyncClient, enroll_payload: dict
 ):
     """POST /tasks with instruction at exactly 8 000 chars returns 200."""
-    await _enroll_and_publish(async_client, enroll_payload)
+    await _enroll_and_publish(async_client, enroll_payload)  # headers not needed for task creation
     r = await _create_task(async_client, instruction="z" * INSTRUCTION_MAX)
-    assert r.status_code == 200
+    assert r.status_code in (200, 201)
 
 
 @pytest.mark.asyncio
@@ -175,7 +183,7 @@ async def test_post_tasks_instruction_over_limit_returns_422(
     async_client: AsyncClient, enroll_payload: dict
 ):
     """POST /tasks with instruction exceeding 8 000 chars returns 422."""
-    await _enroll_and_publish(async_client, enroll_payload)
+    await _enroll_and_publish(async_client, enroll_payload)  # headers not needed
     r = await _create_task(async_client, instruction="z" * (INSTRUCTION_MAX + 1))
     assert r.status_code == 422
 
@@ -188,13 +196,13 @@ async def test_cancel_note_at_limit_succeeds(
     async_client: AsyncClient, enroll_payload: dict
 ):
     """POST /tasks/{id}/cancel with reason at exactly 1 000 chars returns 200."""
-    await _enroll_and_publish(async_client, enroll_payload)
+    _node_headers, op_headers = await _enroll_and_publish(async_client, enroll_payload)
     task_id = (await _create_task(async_client)).json()["task_id"]
 
     r = await async_client.post(
         f"/tasks/{task_id}/cancel",
         json={"reason": "b" * NOTE_MAX},
-        headers=OP_HEADERS,
+        headers=op_headers,
     )
     assert r.status_code == 200
 
@@ -204,13 +212,13 @@ async def test_cancel_note_over_limit_returns_422(
     async_client: AsyncClient, enroll_payload: dict
 ):
     """POST /tasks/{id}/cancel with reason exceeding 1 000 chars returns 422."""
-    await _enroll_and_publish(async_client, enroll_payload)
+    _node_headers, op_headers = await _enroll_and_publish(async_client, enroll_payload)
     task_id = (await _create_task(async_client)).json()["task_id"]
 
     r = await async_client.post(
         f"/tasks/{task_id}/cancel",
         json={"reason": "b" * (NOTE_MAX + 1)},
-        headers=OP_HEADERS,
+        headers=op_headers,
     )
     assert r.status_code == 422
 
@@ -223,23 +231,23 @@ async def test_retry_note_at_limit_succeeds(
     async_client: AsyncClient, enroll_payload: dict
 ):
     """POST /tasks/{id}/retry with reason at exactly 1 000 chars returns 200."""
-    await _enroll_and_publish(async_client, enroll_payload)
+    node_headers, op_headers = await _enroll_and_publish(async_client, enroll_payload)
     task_id = (await _create_task(async_client)).json()["task_id"]
 
     # Drive task to failed so it can be retried
-    claim_r = await async_client.post(f"/tasks/{task_id}/claim", headers=NODE_HEADERS)
+    claim_r = await async_client.post(f"/tasks/{task_id}/claim", headers=node_headers)
     assert claim_r.status_code == 200
     result_r = await async_client.post(
         f"/tasks/{task_id}/result",
         json={"status": "failed", "artifacts": [], "error": {"code": "ERR", "message": "fail"}},
-        headers=NODE_HEADERS,
+        headers=node_headers,
     )
     assert result_r.status_code == 200
 
     r = await async_client.post(
         f"/tasks/{task_id}/retry",
         json={"reason": "c" * NOTE_MAX},
-        headers=OP_HEADERS,
+        headers=op_headers,
     )
     assert r.status_code == 200
 
@@ -249,23 +257,23 @@ async def test_retry_note_over_limit_returns_422(
     async_client: AsyncClient, enroll_payload: dict
 ):
     """POST /tasks/{id}/retry with reason exceeding 1 000 chars returns 422."""
-    await _enroll_and_publish(async_client, enroll_payload)
+    node_headers, op_headers = await _enroll_and_publish(async_client, enroll_payload)
     task_id = (await _create_task(async_client)).json()["task_id"]
 
     # Drive task to failed
-    claim_r = await async_client.post(f"/tasks/{task_id}/claim", headers=NODE_HEADERS)
+    claim_r = await async_client.post(f"/tasks/{task_id}/claim", headers=node_headers)
     assert claim_r.status_code == 200
     result_r = await async_client.post(
         f"/tasks/{task_id}/result",
         json={"status": "failed", "artifacts": [], "error": {"code": "ERR", "message": "fail"}},
-        headers=NODE_HEADERS,
+        headers=node_headers,
     )
     assert result_r.status_code == 200
 
     r = await async_client.post(
         f"/tasks/{task_id}/retry",
         json={"reason": "c" * (NOTE_MAX + 1)},
-        headers=OP_HEADERS,
+        headers=op_headers,
     )
     assert r.status_code == 422
 
@@ -278,26 +286,48 @@ async def test_approve_note_over_limit_returns_422(
     async_client: AsyncClient, enroll_payload: dict
 ):
     """POST /tasks/{id}/approve with reason exceeding 1 000 chars returns 422."""
-    await _enroll_and_publish(async_client, enroll_payload)
-    # Create a task that requires approval
+    node_headers, op_headers = await _enroll_and_publish(async_client, enroll_payload)
+    # Publish an approval-required agent so the task lands in pending_approval
+    approval_agent_id = "il-approval-agent"
+    await async_client.post(
+        f"/nodes/{NODE_ID}/capabilities",
+        json={
+            "capabilities": [],
+            "agents": [
+                {
+                    "agent_id": approval_agent_id,
+                    "node_id": NODE_ID,
+                    "display_name": "IL Approval Agent",
+                    "runtime_type": "generic_rest",
+                    "capabilities": [],
+                    "input_modes": ["text"],
+                    "output_modes": ["text"],
+                    "supported_task_categories": ["research"],
+                    "requires_approval": True,
+                    "status": "available",
+                }
+            ],
+            "published_at": "2026-01-01T00:00:00Z",
+        },
+        headers=node_headers,
+    )
     r = await async_client.post(
-        "/tasks/",
+        "/tasks",
         json={
             "task_type": "research",
-            "requester_node_id": NODE_ID,
             "requester_user_id": "tester",
             "target_node_id": NODE_ID,
-            "target_agent_id": AGENT_ID,
+            "target_agent_id": approval_agent_id,
             "payload": {"instruction": "approve me"},
         },
     )
-    assert r.status_code == 200
+    assert r.status_code in (200, 201)
     task_id = r.json()["task_id"]
 
     r = await async_client.post(
         f"/tasks/{task_id}/approve",
         json={"reason": "d" * (NOTE_MAX + 1)},
-        headers=OP_HEADERS,
+        headers=op_headers,
     )
     assert r.status_code == 422
 

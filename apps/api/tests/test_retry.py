@@ -16,6 +16,8 @@ Tests:
 Run: pytest apps/api/tests/test_retry.py -v
 """
 
+from unittest.mock import patch
+
 import pytest
 from httpx import AsyncClient
 
@@ -23,7 +25,6 @@ from httpx import AsyncClient
 
 NODE_ID = "retry-test-node"
 AGENT_ID = "retry-agent-001"
-NODE_HEADERS = {"Authorization": f"Bearer {NODE_ID}"}  # stub bearer auth
 
 
 @pytest.fixture
@@ -62,12 +63,15 @@ def agent_payload() -> dict:
     }
 
 
-async def enroll_and_publish(client: AsyncClient, enroll_payload: dict, agent_payload: dict) -> None:
-    """Helper: enroll node + publish agent so routing succeeds."""
+async def enroll_and_publish(client: AsyncClient, enroll_payload: dict, agent_payload: dict) -> str:
+    """Helper: enroll node + publish agent so routing succeeds. Returns enrollment token."""
     resp = await client.post("/nodes/enroll", json=enroll_payload)
     assert resp.status_code == 201, f"enroll failed: {resp.text}"
-    resp = await client.post(f"/nodes/{NODE_ID}/capabilities", json=agent_payload, headers=NODE_HEADERS)
+    token = resp.json()["enrollment_token"]
+    node_headers = {"Authorization": f"Bearer {token}"}
+    resp = await client.post(f"/nodes/{NODE_ID}/capabilities", json=agent_payload, headers=node_headers)
     assert resp.status_code == 200, f"capability publish failed: {resp.text}"
+    return token
 
 
 async def create_task(client: AsyncClient, max_attempts: int = 1) -> str:
@@ -85,9 +89,9 @@ async def create_task(client: AsyncClient, max_attempts: int = 1) -> str:
     return resp.json()["task_id"]
 
 
-async def claim_task(client: AsyncClient, task_id: str) -> dict:
+async def claim_task(client: AsyncClient, task_id: str, node_headers: dict) -> dict:
     """Helper: claim a task as the node; return claim ack."""
-    resp = await client.post(f"/tasks/{task_id}/claim", headers=NODE_HEADERS)
+    resp = await client.post(f"/tasks/{task_id}/claim", headers=node_headers)
     assert resp.status_code == 200, f"claim failed: {resp.text}"
     return resp.json()
 
@@ -95,10 +99,14 @@ async def claim_task(client: AsyncClient, task_id: str) -> dict:
 async def submit_result(
     client: AsyncClient,
     task_id: str,
+    node_headers: dict,
     status: str = "failed",
     failure_class: str | None = "transient",
 ) -> dict:
-    """Helper: submit a result for a task; return updated task JSON."""
+    """Helper: submit a result for a task; return updated task JSON.
+
+    Uses 0s retry delay so transient failures can be re-claimed immediately.
+    """
     body: dict = {
         "status": status,
         "artifacts": [],
@@ -106,7 +114,10 @@ async def submit_result(
     }
     if failure_class is not None:
         body["failure_class"] = failure_class
-    resp = await client.post(f"/tasks/{task_id}/result", json=body, headers=NODE_HEADERS)
+    with patch("app.db.repository.settings") as mock_settings:
+        mock_settings.retry_base_delay_seconds = 0
+        mock_settings.retry_max_delay_seconds = 0
+        resp = await client.post(f"/tasks/{task_id}/result", json=body, headers=node_headers)
     assert resp.status_code == 200, f"submit result failed: {resp.text}"
     return resp.json()
 
@@ -121,14 +132,15 @@ async def test_transient_failure_requeues_when_attempts_remaining(
     """
     Transient failure with attempt_count < max_attempts → task requeued (pending).
     """
-    await enroll_and_publish(client, enroll_payload, agent_payload)
+    token = await enroll_and_publish(client, enroll_payload, agent_payload)
+    node_headers = {"Authorization": f"Bearer {token}"}
     task_id = await create_task(client, max_attempts=3)
 
     # Claim (attempt_count becomes 1)
-    await claim_task(client, task_id)
+    await claim_task(client, task_id, node_headers)
 
     # Submit transient failure
-    updated = await submit_result(client, task_id, status="failed", failure_class="transient")
+    updated = await submit_result(client, task_id, node_headers, status="failed", failure_class="transient")
 
     # Task should be pending again (requeued), not failed
     assert updated["status"] == "pending", f"expected pending, got {updated['status']}"
@@ -143,17 +155,18 @@ async def test_transient_failure_exhausted_when_max_attempts_reached(
     """
     Transient failure at max_attempts → task transitions to failed (exhausted).
     """
-    await enroll_and_publish(client, enroll_payload, agent_payload)
+    token = await enroll_and_publish(client, enroll_payload, agent_payload)
+    node_headers = {"Authorization": f"Bearer {token}"}
     task_id = await create_task(client, max_attempts=2)
 
     # First attempt: claim + fail (transient) → requeued
-    await claim_task(client, task_id)
-    updated = await submit_result(client, task_id, status="failed", failure_class="transient")
+    await claim_task(client, task_id, node_headers)
+    updated = await submit_result(client, task_id, node_headers, status="failed", failure_class="transient")
     assert updated["status"] == "pending"
 
     # Second attempt: claim + fail (transient) → exhausted
-    await claim_task(client, task_id)
-    updated = await submit_result(client, task_id, status="failed", failure_class="transient")
+    await claim_task(client, task_id, node_headers)
+    updated = await submit_result(client, task_id, node_headers, status="failed", failure_class="transient")
     assert updated["status"] == "failed", f"expected failed, got {updated['status']}"
     assert updated["last_failure_class"] == "transient"
     assert updated["attempt_count"] == 2
@@ -166,11 +179,12 @@ async def test_terminal_failure_never_requeues(
     """
     Terminal failure → task transitions to failed immediately regardless of max_attempts.
     """
-    await enroll_and_publish(client, enroll_payload, agent_payload)
+    token = await enroll_and_publish(client, enroll_payload, agent_payload)
+    node_headers = {"Authorization": f"Bearer {token}"}
     task_id = await create_task(client, max_attempts=5)
 
-    await claim_task(client, task_id)
-    updated = await submit_result(client, task_id, status="failed", failure_class="terminal")
+    await claim_task(client, task_id, node_headers)
+    updated = await submit_result(client, task_id, node_headers, status="failed", failure_class="terminal")
 
     assert updated["status"] == "failed"
     assert updated["last_failure_class"] == "terminal"
@@ -184,11 +198,12 @@ async def test_default_max_attempts_no_retry(
     """
     Default max_attempts=1 → transient failure exhausted immediately (no requeue).
     """
-    await enroll_and_publish(client, enroll_payload, agent_payload)
+    token = await enroll_and_publish(client, enroll_payload, agent_payload)
+    node_headers = {"Authorization": f"Bearer {token}"}
     task_id = await create_task(client, max_attempts=1)  # default
 
-    await claim_task(client, task_id)
-    updated = await submit_result(client, task_id, status="failed", failure_class="transient")
+    await claim_task(client, task_id, node_headers)
+    updated = await submit_result(client, task_id, node_headers, status="failed", failure_class="transient")
 
     # attempt_count=1 equals max_attempts=1 → exhausted, not requeued
     assert updated["status"] == "failed"
@@ -203,7 +218,8 @@ async def test_attempt_count_increments_on_each_claim(
     """
     attempt_count is incremented atomically on each successful claim.
     """
-    await enroll_and_publish(client, enroll_payload, agent_payload)
+    token = await enroll_and_publish(client, enroll_payload, agent_payload)
+    node_headers = {"Authorization": f"Bearer {token}"}
     task_id = await create_task(client, max_attempts=3)
 
     # Initial state
@@ -211,15 +227,15 @@ async def test_attempt_count_increments_on_each_claim(
     assert resp.json()["attempt_count"] == 0
 
     # First claim
-    await claim_task(client, task_id)
+    await claim_task(client, task_id, node_headers)
     resp = await client.get(f"/tasks/{task_id}")
     assert resp.json()["attempt_count"] == 1
 
     # Requeue via transient failure
-    await submit_result(client, task_id, status="failed", failure_class="transient")
+    await submit_result(client, task_id, node_headers, status="failed", failure_class="transient")
 
     # Second claim
-    await claim_task(client, task_id)
+    await claim_task(client, task_id, node_headers)
     resp = await client.get(f"/tasks/{task_id}")
     assert resp.json()["attempt_count"] == 2
 
@@ -231,16 +247,17 @@ async def test_successful_completion_after_retry(
     """
     Task can complete successfully on a retry attempt after a transient failure.
     """
-    await enroll_and_publish(client, enroll_payload, agent_payload)
+    token = await enroll_and_publish(client, enroll_payload, agent_payload)
+    node_headers = {"Authorization": f"Bearer {token}"}
     task_id = await create_task(client, max_attempts=2)
 
     # First attempt: transient failure → requeue
-    await claim_task(client, task_id)
-    await submit_result(client, task_id, status="failed", failure_class="transient")
+    await claim_task(client, task_id, node_headers)
+    await submit_result(client, task_id, node_headers, status="failed", failure_class="transient")
 
     # Second attempt: success
-    await claim_task(client, task_id)
-    result = await submit_result(client, task_id, status="completed", failure_class=None)
+    await claim_task(client, task_id, node_headers)
+    result = await submit_result(client, task_id, node_headers, status="completed", failure_class=None)
 
     assert result["status"] == "completed"
     assert result["attempt_count"] == 2
@@ -254,16 +271,17 @@ async def test_omitted_failure_class_treated_as_terminal(
     """
     Omitting failure_class on a failed result is treated as terminal — no retry.
     """
-    await enroll_and_publish(client, enroll_payload, agent_payload)
+    token = await enroll_and_publish(client, enroll_payload, agent_payload)
+    node_headers = {"Authorization": f"Bearer {token}"}
     task_id = await create_task(client, max_attempts=5)
 
-    await claim_task(client, task_id)
+    await claim_task(client, task_id, node_headers)
 
     # Submit failed without failure_class
     resp = await client.post(
         f"/tasks/{task_id}/result",
         json={"status": "failed", "artifacts": [], "error": {"code": "UNKNOWN", "message": "no class given"}},
-        headers=NODE_HEADERS,
+        headers=node_headers,
     )
     assert resp.status_code == 200
     updated = resp.json()
@@ -280,11 +298,12 @@ async def test_audit_task_retried_emitted_on_requeue(
     """
     task_retried audit event is emitted when a task is requeued.
     """
-    await enroll_and_publish(client, enroll_payload, agent_payload)
+    token = await enroll_and_publish(client, enroll_payload, agent_payload)
+    node_headers = {"Authorization": f"Bearer {token}"}
     task_id = await create_task(client, max_attempts=3)
 
-    await claim_task(client, task_id)
-    await submit_result(client, task_id, status="failed", failure_class="transient")
+    await claim_task(client, task_id, node_headers)
+    await submit_result(client, task_id, node_headers, status="failed", failure_class="transient")
 
     # Check audit log for task_retried event
     resp = await client.get(
@@ -304,14 +323,15 @@ async def test_audit_task_retry_exhausted_emitted_on_exhaustion(
     """
     task_retry_exhausted audit event is emitted when all retry attempts are exhausted.
     """
-    await enroll_and_publish(client, enroll_payload, agent_payload)
+    token = await enroll_and_publish(client, enroll_payload, agent_payload)
+    node_headers = {"Authorization": f"Bearer {token}"}
     task_id = await create_task(client, max_attempts=2)
 
     # Exhaust both attempts
-    await claim_task(client, task_id)
-    await submit_result(client, task_id, status="failed", failure_class="transient")
-    await claim_task(client, task_id)
-    await submit_result(client, task_id, status="failed", failure_class="transient")
+    await claim_task(client, task_id, node_headers)
+    await submit_result(client, task_id, node_headers, status="failed", failure_class="transient")
+    await claim_task(client, task_id, node_headers)
+    await submit_result(client, task_id, node_headers, status="failed", failure_class="transient")
 
     # Check audit log for task_retry_exhausted event
     resp = await client.get(
@@ -332,12 +352,13 @@ async def test_task_cannot_be_claimed_while_failed(
     """
     Once a task reaches failed (terminal or exhausted), it cannot be claimed again.
     """
-    await enroll_and_publish(client, enroll_payload, agent_payload)
+    token = await enroll_and_publish(client, enroll_payload, agent_payload)
+    node_headers = {"Authorization": f"Bearer {token}"}
     task_id = await create_task(client, max_attempts=1)
 
-    await claim_task(client, task_id)
-    await submit_result(client, task_id, status="failed", failure_class="terminal")
+    await claim_task(client, task_id, node_headers)
+    await submit_result(client, task_id, node_headers, status="failed", failure_class="terminal")
 
     # Attempt to claim again must be rejected
-    resp = await client.post(f"/tasks/{task_id}/claim", headers=NODE_HEADERS)
+    resp = await client.post(f"/tasks/{task_id}/claim", headers=node_headers)
     assert resp.status_code == 409

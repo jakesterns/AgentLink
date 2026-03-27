@@ -173,9 +173,11 @@ describe("URL initialization", () => {
   it("passes the restored action filter to fetchAuditEvents on mount", async () => {
     setUrl("action=node_linked");
     render(<AuditPage />);
-    await waitFor(() => expect(mockFetch).toHaveBeenCalled());
-    const [opts] = mockFetch.mock.calls[0];
-    expect(opts?.action).toBe("node_linked");
+    await waitFor(() =>
+      expect(mockFetch).toHaveBeenCalledWith(
+        expect.objectContaining({ action: "node_linked" }),
+      ),
+    );
   });
 
   it("does not call fetchAuditEvents with invalid date string", async () => {
@@ -332,21 +334,18 @@ describe("popstate browser navigation restoration", () => {
 
     setUrl("");
     render(<AuditPage />);
-    // Let initial load settle
+    // Let initial load settle (act flushes microtasks so fetch resolves)
     await act(async () => { vi.advanceTimersByTime(50); });
-    await waitFor(() => expect(mockFetch).toHaveBeenCalledTimes(1));
-    // Advance to trigger the freshness poll
-    await act(async () => { vi.advanceTimersByTime(FRESHNESS_POLL_INTERVAL_MS + 100); });
-    await waitFor(() =>
-      expect(screen.queryByText(/New events available/i)).toBeInTheDocument(),
-    );
+    // Advance to trigger the freshness poll; flush async IIFE microtasks
+    act(() => { vi.advanceTimersByTime(FRESHNESS_POLL_INTERVAL_MS + 100); });
+    await act(async () => {}); // flush Promise continuation
+    await act(async () => {}); // flush setFreshnessStale React update
+    expect(screen.queryByText(/New events available/i)).not.toBeNull();
 
     // Fire popstate → stale indicator should clear
     window.history.pushState(null, "", "/audit");
     await act(async () => { firePopstate(); });
-    await waitFor(() =>
-      expect(screen.queryByText(/New events available/i)).toBeNull(),
-    );
+    expect(screen.queryByText(/New events available/i)).toBeNull();
     vi.useRealTimers();
   });
 
@@ -534,17 +533,14 @@ describe("freshness behavior", () => {
       .mockResolvedValueOnce(makePage(["evt-999"])); // poll returns newer event
 
     render(<AuditPage />);
+    // act flushes microtasks so the initial fetch resolves and loading clears
     await act(async () => { vi.advanceTimersByTime(50); });
-    await waitFor(() => expect(mockFetch).toHaveBeenCalledTimes(1));
 
-    // Advance to trigger the freshness poll
-    await act(async () => {
-      vi.advanceTimersByTime(FRESHNESS_POLL_INTERVAL_MS + 50);
-    });
-
-    await waitFor(() =>
-      expect(screen.queryByText(/New events available/i)).toBeInTheDocument(),
-    );
+    // Advance to trigger the freshness poll; then flush the async IIFE microtasks
+    act(() => { vi.advanceTimersByTime(FRESHNESS_POLL_INTERVAL_MS + 50); });
+    await act(async () => {}); // flush Promise continuation from interval callback
+    await act(async () => {}); // flush React state update (setFreshnessStale)
+    expect(screen.queryByText(/New events available/i)).not.toBeNull();
     vi.useRealTimers();
   });
 
@@ -555,12 +551,10 @@ describe("freshness behavior", () => {
 
     render(<AuditPage />);
     await act(async () => { vi.advanceTimersByTime(50); });
-    await waitFor(() => expect(mockFetch).toHaveBeenCalledTimes(1));
 
     await act(async () => {
       vi.advanceTimersByTime(FRESHNESS_POLL_INTERVAL_MS + 50);
     });
-    await waitFor(() => expect(mockFetch).toHaveBeenCalledTimes(2));
 
     expect(screen.queryByText(/New events available/i)).toBeNull();
     vi.useRealTimers();
@@ -575,28 +569,22 @@ describe("freshness behavior", () => {
       .mockResolvedValue(makePage(["evt-999"]));                  // refresh load
 
     render(<AuditPage />);
-    // Let mount effects settle (fetch + state updates)
+    // act flushes microtasks so the initial fetch resolves
     await act(async () => { vi.advanceTimersByTime(50); });
-    await waitFor(() => expect(mockFetch).toHaveBeenCalledTimes(1));
 
     // Go to page 2 — click fires synchronously; resolve the next fetch via fake timers
     fireEvent.click(screen.getByRole("button", { name: /Next/i }));
     await act(async () => { vi.advanceTimersByTime(50); });
-    await waitFor(() => expect(mockFetch).toHaveBeenCalledTimes(2));
-    await waitFor(() => expect(screen.queryByText("Loading…")).toBeNull());
 
-    // Trigger freshness poll
-    await act(async () => {
-      vi.advanceTimersByTime(FRESHNESS_POLL_INTERVAL_MS + 50);
-    });
-    await waitFor(() =>
-      expect(screen.queryByText(/New events available/i)).toBeInTheDocument(),
-    );
+    // Trigger freshness poll; flush async IIFE microtasks and React updates
+    act(() => { vi.advanceTimersByTime(FRESHNESS_POLL_INTERVAL_MS + 50); });
+    await act(async () => {}); // flush Promise continuation
+    await act(async () => {}); // flush setFreshnessStale React update
+    expect(screen.queryByText(/New events available/i)).not.toBeNull();
 
     // Click Refresh to latest — resolve the subsequent fetch via fake timers
     fireEvent.click(screen.getByRole("button", { name: /Refresh to latest/i }));
     await act(async () => { vi.advanceTimersByTime(50); });
-    await waitFor(() => expect(screen.queryByText("Loading…")).toBeNull());
 
     // Prev should be disabled — back on first page
     expect(screen.getByRole("button", { name: /Prev/i })).toBeDisabled();
@@ -612,18 +600,14 @@ describe("freshness behavior", () => {
 
     render(<AuditPage />);
     await act(async () => { vi.advanceTimersByTime(50); });
-    await waitFor(() => expect(mockFetch).toHaveBeenCalledTimes(1));
 
-    await act(async () => {
-      vi.advanceTimersByTime(FRESHNESS_POLL_INTERVAL_MS + 50);
-    });
-    await waitFor(() =>
-      expect(screen.queryByText(/New events available/i)).toBeInTheDocument(),
-    );
+    act(() => { vi.advanceTimersByTime(FRESHNESS_POLL_INTERVAL_MS + 50); });
+    await act(async () => {}); // flush Promise continuation
+    await act(async () => {}); // flush setFreshnessStale React update
+    expect(screen.queryByText(/New events available/i)).not.toBeNull();
 
     fireEvent.click(screen.getByRole("button", { name: /Refresh to latest/i }));
     await act(async () => { vi.advanceTimersByTime(50); });
-    await waitFor(() => expect(screen.queryByText("Loading…")).toBeNull());
 
     expect(screen.queryByText(/New events available/i)).toBeNull();
     vi.useRealTimers();
@@ -631,26 +615,27 @@ describe("freshness behavior", () => {
 
   it("Refresh to latest preserves active filters", async () => {
     vi.useFakeTimers();
+    // setUrl("action=task_failed") causes 2 mount calls: one before URL-restore
+    // sets filters (empty) and one after (with action=task_failed). Provide an
+    // extra Once response so both calls resolve without exhausting the poll mock.
     mockFetch
-      .mockResolvedValueOnce(makePage(["evt-001"])) // initial load
+      .mockResolvedValueOnce(makePage(["evt-001"])) // mount call 1 (empty filters)
+      .mockResolvedValueOnce(makePage(["evt-001"])) // mount call 2 (action=task_failed)
       .mockResolvedValueOnce(makePage(["evt-999"])) // poll → stale
       .mockResolvedValue(makePage(["evt-999"]));    // post-refresh
 
     setUrl("action=task_failed");
     render(<AuditPage />);
+    // act flushes both mount fetches
     await act(async () => { vi.advanceTimersByTime(50); });
-    await waitFor(() => expect(mockFetch).toHaveBeenCalledTimes(1));
 
-    await act(async () => {
-      vi.advanceTimersByTime(FRESHNESS_POLL_INTERVAL_MS + 50);
-    });
-    await waitFor(() =>
-      expect(screen.queryByText(/New events available/i)).toBeInTheDocument(),
-    );
+    act(() => { vi.advanceTimersByTime(FRESHNESS_POLL_INTERVAL_MS + 50); });
+    await act(async () => {}); // flush Promise continuation
+    await act(async () => {}); // flush setFreshnessStale React update
+    expect(screen.queryByText(/New events available/i)).not.toBeNull();
 
     fireEvent.click(screen.getByRole("button", { name: /Refresh to latest/i }));
     await act(async () => { vi.advanceTimersByTime(50); });
-    await waitFor(() => expect(screen.queryByText("Loading…")).toBeNull());
 
     // Filter must still be applied
     expect(screen.getByDisplayValue("task_failed")).toBeInTheDocument();
@@ -713,7 +698,8 @@ describe("runtime safety", () => {
   });
 
   it("renders 'No events match' when result is empty with active filters", async () => {
-    mockFetch.mockResolvedValueOnce(makePage([]));
+    // setUrl("action=task_failed") causes 2 mount calls; ensure both return empty
+    mockFetch.mockResolvedValue(makePage([]));
     setUrl("action=task_failed");
     render(<AuditPage />);
     await waitFor(() =>

@@ -472,6 +472,7 @@ async def test_legacy_task_artifacts_json_fallback(client: AsyncClient, db_engin
         record = TaskRecord(
             task_id="legacy-task-001",
             task_type="research",
+            requester_node_id="api",
             status="completed",
             priority=5,
             privacy_class="internal",

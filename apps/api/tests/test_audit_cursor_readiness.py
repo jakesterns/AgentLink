@@ -91,7 +91,7 @@ async def test_cursor_with_filters_accepted(
     await _seed_events(client, node_payload)
 
     resp = await client.get(
-        "/audit/events?cursor=&action=node_enrolled&limit=5",
+        "/audit/events?cursor=&action=node_linked&limit=5",
         headers=operator_headers,
     )
     assert resp.status_code == 200

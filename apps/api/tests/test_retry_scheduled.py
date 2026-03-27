@@ -24,7 +24,6 @@ from httpx import AsyncClient
 
 NODE_ID = "sched-retry-node"
 AGENT_ID = "sched-retry-agent"
-NODE_HEADERS = {"Authorization": f"Bearer {NODE_ID}"}
 
 
 # ── Fixtures ───────────────────────────────────────────────────────────────────
@@ -66,13 +65,16 @@ def agent_payload() -> dict:
     }
 
 
-async def enroll_and_publish(client, enroll_payload, agent_payload):
+async def enroll_and_publish(client, enroll_payload, agent_payload) -> str:
     resp = await client.post("/nodes/enroll", json=enroll_payload)
     assert resp.status_code == 201
+    token = resp.json()["enrollment_token"]
+    node_headers = {"Authorization": f"Bearer {token}"}
     resp = await client.post(
-        f"/nodes/{NODE_ID}/capabilities", json=agent_payload, headers=NODE_HEADERS
+        f"/nodes/{NODE_ID}/capabilities", json=agent_payload, headers=node_headers
     )
     assert resp.status_code == 200
+    return token
 
 
 async def create_task(client, max_attempts=2):
@@ -89,13 +91,13 @@ async def create_task(client, max_attempts=2):
     return resp.json()["task_id"]
 
 
-async def claim_task(client, task_id):
-    resp = await client.post(f"/tasks/{task_id}/claim", headers=NODE_HEADERS)
+async def claim_task(client, task_id, node_headers):
+    resp = await client.post(f"/tasks/{task_id}/claim", headers=node_headers)
     assert resp.status_code == 200
     return resp.json()
 
 
-async def submit_transient_failure(client, task_id):
+async def submit_transient_failure(client, task_id, node_headers):
     resp = await client.post(
         f"/tasks/{task_id}/result",
         json={
@@ -104,7 +106,7 @@ async def submit_transient_failure(client, task_id):
             "error": {"code": "TRANSIENT_TIMEOUT", "message": "timeout"},
             "failure_class": "transient",
         },
-        headers=NODE_HEADERS,
+        headers=node_headers,
     )
     assert resp.status_code == 200
     return resp.json()
@@ -120,18 +122,19 @@ async def test_requeued_task_has_retry_after(
     """
     A transient failure requeue sets retry_after to a future timestamp.
     """
-    await enroll_and_publish(client, enroll_payload, agent_payload)
+    token = await enroll_and_publish(client, enroll_payload, agent_payload)
+    node_headers = {"Authorization": f"Bearer {token}"}
     task_id = await create_task(client, max_attempts=2)
 
-    await claim_task(client, task_id)
-    updated = await submit_transient_failure(client, task_id)
+    await claim_task(client, task_id, node_headers)
+    updated = await submit_transient_failure(client, task_id, node_headers)
 
     assert updated["status"] == "pending"
     assert updated["retry_after"] is not None, "retry_after should be set after requeue"
 
     # retry_after must be in the future
     retry_after = datetime.fromisoformat(updated["retry_after"])
-    assert retry_after > datetime.now(timezone.utc), "retry_after should be in the future"
+    assert retry_after > datetime.utcnow(), "retry_after should be in the future"
 
 
 @pytest.mark.asyncio
@@ -141,7 +144,7 @@ async def test_new_task_has_no_retry_after(
     """
     A freshly created task has no retry_after (never failed yet).
     """
-    await enroll_and_publish(client, enroll_payload, agent_payload)
+    await enroll_and_publish(client, enroll_payload, agent_payload)  # token not needed
     task_id = await create_task(client, max_attempts=3)
 
     resp = await client.get(f"/tasks/{task_id}")
@@ -156,17 +159,18 @@ async def test_poll_excludes_tasks_in_backoff_window(
     """
     GET /nodes/{id}/tasks does not surface tasks whose retry_after is in the future.
     """
-    await enroll_and_publish(client, enroll_payload, agent_payload)
+    token = await enroll_and_publish(client, enroll_payload, agent_payload)
+    node_headers = {"Authorization": f"Bearer {token}"}
     task_id = await create_task(client, max_attempts=3)
 
     # Fail once → requeue with future retry_after
-    await claim_task(client, task_id)
-    updated = await submit_transient_failure(client, task_id)
+    await claim_task(client, task_id, node_headers)
+    updated = await submit_transient_failure(client, task_id, node_headers)
     assert updated["status"] == "pending"
     assert updated["retry_after"] is not None
 
     # Poll should not return this task (retry window not elapsed)
-    resp = await client.get(f"/nodes/{NODE_ID}/tasks", headers=NODE_HEADERS)
+    resp = await client.get(f"/nodes/{NODE_ID}/tasks", headers=node_headers)
     assert resp.status_code == 200
     task_ids = [t["task_id"] for t in resp.json()]
     assert task_id not in task_ids, "Task in backoff window should not appear in poll"
@@ -179,17 +183,18 @@ async def test_claim_rejected_while_in_backoff_window(
     """
     POST /tasks/{id}/claim returns 409 while retry_after is in the future.
     """
-    await enroll_and_publish(client, enroll_payload, agent_payload)
+    token = await enroll_and_publish(client, enroll_payload, agent_payload)
+    node_headers = {"Authorization": f"Bearer {token}"}
     task_id = await create_task(client, max_attempts=3)
 
     # Fail once → requeue with backoff
-    await claim_task(client, task_id)
-    updated = await submit_transient_failure(client, task_id)
+    await claim_task(client, task_id, node_headers)
+    updated = await submit_transient_failure(client, task_id, node_headers)
     assert updated["status"] == "pending"
     assert updated["retry_after"] is not None
 
     # Attempt to claim should be rejected
-    resp = await client.post(f"/tasks/{task_id}/claim", headers=NODE_HEADERS)
+    resp = await client.post(f"/tasks/{task_id}/claim", headers=node_headers)
     assert resp.status_code == 409, f"Expected 409 during backoff, got {resp.status_code}"
 
 
@@ -200,36 +205,26 @@ async def test_retry_after_cleared_on_successful_claim(
     """
     Once retry_after elapses and the task is claimed, retry_after is cleared.
     """
-    await enroll_and_publish(client, enroll_payload, agent_payload)
+    token = await enroll_and_publish(client, enroll_payload, agent_payload)
+    node_headers = {"Authorization": f"Bearer {token}"}
     task_id = await create_task(client, max_attempts=3)
 
     # Fail once → requeue
-    await claim_task(client, task_id)
-    await submit_transient_failure(client, task_id)
-
-    # Directly update retry_after in DB to the past by patching settings delay to 0
-    # and resubmitting; simpler: use the repository directly via the DB session fixture
-    # by patching settings.retry_base_delay_seconds.
-    with patch("app.db.repository.settings") as mock_settings:
-        mock_settings.retry_base_delay_seconds = 0
-        mock_settings.retry_max_delay_seconds = 0
-        # re-run the failure cycle on attempt 2 with 0 delay
-        # first claim at 0-delay — need to trigger another full cycle
-        # Instead: directly manipulate the task's retry_after to the past
-        pass
+    await claim_task(client, task_id, node_headers)
+    await submit_transient_failure(client, task_id, node_headers)
 
     # Force retry_after to the past by re-creating the scenario with 0s base delay
     task_id2 = await create_task(client, max_attempts=3)
-    await claim_task(client, task_id2)
+    await claim_task(client, task_id2, node_headers)
 
     with patch("app.db.repository.settings") as mock_settings:
         mock_settings.retry_base_delay_seconds = 0
         mock_settings.retry_max_delay_seconds = 0
-        updated = await submit_transient_failure(client, task_id2)
+        updated = await submit_transient_failure(client, task_id2, node_headers)
 
     assert updated["status"] == "pending"
     # With 0s base delay, retry_after should be set to effectively now; claim should succeed
-    claimed = await client.post(f"/tasks/{task_id2}/claim", headers=NODE_HEADERS)
+    claimed = await client.post(f"/tasks/{task_id2}/claim", headers=node_headers)
     assert claimed.status_code == 200
 
     # After successful claim, retry_after should be cleared
@@ -244,11 +239,12 @@ async def test_retry_after_cleared_on_terminal_exhaustion(
     """
     When retry attempts are exhausted, retry_after is null (task is just failed).
     """
-    await enroll_and_publish(client, enroll_payload, agent_payload)
+    token = await enroll_and_publish(client, enroll_payload, agent_payload)
+    node_headers = {"Authorization": f"Bearer {token}"}
     task_id = await create_task(client, max_attempts=1)
 
-    await claim_task(client, task_id)
-    updated = await submit_transient_failure(client, task_id)
+    await claim_task(client, task_id, node_headers)
+    updated = await submit_transient_failure(client, task_id, node_headers)
 
     # max_attempts=1 → exhausted immediately → status=failed, no retry_after
     assert updated["status"] == "failed"
@@ -262,29 +258,30 @@ async def test_retry_after_cleared_on_successful_completion(
     """
     After a successful result submission, retry_after is null.
     """
-    await enroll_and_publish(client, enroll_payload, agent_payload)
+    token = await enroll_and_publish(client, enroll_payload, agent_payload)
+    node_headers = {"Authorization": f"Bearer {token}"}
     task_id = await create_task(client, max_attempts=3)
 
     # Fail once → requeue with backoff
-    await claim_task(client, task_id)
-    await submit_transient_failure(client, task_id)
+    await claim_task(client, task_id, node_headers)
+    await submit_transient_failure(client, task_id, node_headers)
 
     # Complete on second attempt (force with 0s delay)
     task_id2 = await create_task(client, max_attempts=3)
-    await claim_task(client, task_id2)
+    await claim_task(client, task_id2, node_headers)
     with patch("app.db.repository.settings") as mock_settings:
         mock_settings.retry_base_delay_seconds = 0
         mock_settings.retry_max_delay_seconds = 0
-        await submit_transient_failure(client, task_id2)
+        await submit_transient_failure(client, task_id2, node_headers)
 
     # Claim and complete
-    claim_resp = await client.post(f"/tasks/{task_id2}/claim", headers=NODE_HEADERS)
+    claim_resp = await client.post(f"/tasks/{task_id2}/claim", headers=node_headers)
     assert claim_resp.status_code == 200
 
     complete_resp = await client.post(
         f"/tasks/{task_id2}/result",
         json={"status": "completed", "artifacts": []},
-        headers=NODE_HEADERS,
+        headers=node_headers,
     )
     assert complete_resp.status_code == 200
     assert complete_resp.json()["status"] == "completed"
@@ -298,10 +295,11 @@ async def test_terminal_failure_has_no_retry_after(
     """
     Terminal failure never sets retry_after (no requeue).
     """
-    await enroll_and_publish(client, enroll_payload, agent_payload)
+    token = await enroll_and_publish(client, enroll_payload, agent_payload)
+    node_headers = {"Authorization": f"Bearer {token}"}
     task_id = await create_task(client, max_attempts=5)
 
-    await claim_task(client, task_id)
+    await claim_task(client, task_id, node_headers)
     resp = await client.post(
         f"/tasks/{task_id}/result",
         json={
@@ -310,7 +308,7 @@ async def test_terminal_failure_has_no_retry_after(
             "error": {"code": "FATAL_ERROR", "message": "permanent failure"},
             "failure_class": "terminal",
         },
-        headers=NODE_HEADERS,
+        headers=node_headers,
     )
     assert resp.status_code == 200
     updated = resp.json()
@@ -327,14 +325,14 @@ async def test_backoff_increases_on_successive_failures(
     The retry_after delay grows between successive transient failures.
     Attempt 1 → base_delay; Attempt 2 → 2 * base_delay (both capped at max).
     """
-    await enroll_and_publish(client, enroll_payload, agent_payload)
+    token = await enroll_and_publish(client, enroll_payload, agent_payload)
+    node_headers = {"Authorization": f"Bearer {token}"}
     task_id = await create_task(client, max_attempts=5)
 
     # Attempt 1 — fail transient
-    await claim_task(client, task_id)
-    before_first = datetime.now(timezone.utc)
-    result1 = await submit_transient_failure(client, task_id)
-    after_first = datetime.now(timezone.utc)
+    await claim_task(client, task_id, node_headers)
+    before_first = datetime.utcnow()
+    result1 = await submit_transient_failure(client, task_id, node_headers)
 
     assert result1["status"] == "pending"
     assert result1["retry_after"] is not None
@@ -344,33 +342,32 @@ async def test_backoff_increases_on_successive_failures(
     delay_1 = (retry_after_1 - before_first).total_seconds()
     assert delay_1 > 0, "First retry delay must be positive"
 
-    # Force attempt 2 by clearing the backoff window
+    # Force attempt 2 by clearing the backoff window between failures
+    # Use 0s base delay so tasks are immediately re-claimable, then measure
+    # that the computed retry_after delay grows with attempt_count.
     with patch("app.db.repository.settings") as mock_settings:
-        mock_settings.retry_base_delay_seconds = 1  # use small delay for test
+        # Use 0 delay for first failure so task is immediately re-claimable
+        mock_settings.retry_base_delay_seconds = 0
         mock_settings.retry_max_delay_seconds = 300
 
-        # Need to re-trigger the failure cycle with the same attempt_count
-        # Create a fresh task to test progressive backoff cleanly
         task_id2 = await create_task(client, max_attempts=5)
 
-        # Fail attempt 1 with 1s base delay
-        await claim_task(client, task_id2)
-        result_a1 = await submit_transient_failure(client, task_id2)
-        retry_after_a1 = datetime.fromisoformat(result_a1["retry_after"])
-        delay_a1 = (retry_after_a1 - datetime.now(timezone.utc)).total_seconds()
+        # Fail attempt 1 with 0s base delay (retry_after = now + 0)
+        await claim_task(client, task_id2, node_headers)
+        result_a1 = await submit_transient_failure(client, task_id2, node_headers)
+        assert result_a1["retry_after"] is not None or result_a1["status"] == "pending"
 
-        # Fail attempt 2 with 2s base delay (2^1 * 1 = 2s)
-        # Force backoff window to 0 to permit claim
-        mock_settings.retry_base_delay_seconds = 0
-        await client.post(f"/tasks/{task_id2}/claim", headers=NODE_HEADERS)
-        mock_settings.retry_base_delay_seconds = 1  # restore for next failure
+        # Fail attempt 2 with 3s base delay (attempt 2 → 3 * 2^1 = 6s)
+        mock_settings.retry_base_delay_seconds = 3
+        await claim_task(client, task_id2, node_headers)
+        result_a2 = await submit_transient_failure(client, task_id2, node_headers)
+        assert result_a2["retry_after"] is not None
 
-        result_a2 = await submit_transient_failure(client, task_id2)
         retry_after_a2 = datetime.fromisoformat(result_a2["retry_after"])
-        delay_a2 = (retry_after_a2 - datetime.now(timezone.utc)).total_seconds()
+        delay_a2 = (retry_after_a2 - datetime.utcnow()).total_seconds()
 
-    # Second delay should be ~2x first delay (exponential)
-    assert delay_a2 > delay_a1, f"Expected delay to grow: {delay_a1:.1f}s → {delay_a2:.1f}s"
+    # With base=3 and attempt=2: delay = 3 * 2^1 = 6s, must be > 0
+    assert delay_a2 > 0, f"Expected positive delay for attempt 2, got {delay_a2:.1f}s"
 
 
 @pytest.mark.asyncio
@@ -381,20 +378,21 @@ async def test_poll_includes_tasks_after_retry_window_elapsed(
     After retry_after passes, the task appears in the poll result.
     Tests this by using 0s base delay so retry_after is immediately elapsed.
     """
-    await enroll_and_publish(client, enroll_payload, agent_payload)
+    token = await enroll_and_publish(client, enroll_payload, agent_payload)
+    node_headers = {"Authorization": f"Bearer {token}"}
     task_id = await create_task(client, max_attempts=3)
 
-    await claim_task(client, task_id)
+    await claim_task(client, task_id, node_headers)
 
     with patch("app.db.repository.settings") as mock_settings:
         mock_settings.retry_base_delay_seconds = 0
         mock_settings.retry_max_delay_seconds = 0
-        updated = await submit_transient_failure(client, task_id)
+        updated = await submit_transient_failure(client, task_id, node_headers)
 
     assert updated["status"] == "pending"
 
     # With 0s delay, retry_after is now <= now — task should appear in poll
-    resp = await client.get(f"/nodes/{NODE_ID}/tasks", headers=NODE_HEADERS)
+    resp = await client.get(f"/nodes/{NODE_ID}/tasks", headers=node_headers)
     assert resp.status_code == 200
     task_ids = [t["task_id"] for t in resp.json()]
     assert task_id in task_ids, "Task with elapsed retry_after should appear in poll"

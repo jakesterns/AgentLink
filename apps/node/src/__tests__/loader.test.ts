@@ -27,25 +27,29 @@ vi.mock("@agentlink/utils", async (importOriginal) => {
   };
 });
 
-vi.mock("@agentlink/adapter-openclaw", () => ({
-  OpenClawAdapter: class MockOpenClaw {
+vi.mock("@agentlink/adapter-openclaw", () => {
+  class MockOpenClaw {
     type = "openclaw";
     version = "0.1.0";
-    initialize = vi.fn().mockResolvedValue(undefined);
     async executeTask() { return []; }
     async discoverAgents() { return []; }
-  },
-}));
+  }
+  // initialize on prototype so per-test prototype overrides work
+  (MockOpenClaw.prototype as Record<string, unknown>).initialize = vi.fn().mockResolvedValue(undefined);
+  return { OpenClawAdapter: MockOpenClaw };
+});
 
-vi.mock("@agentlink/adapter-generic-rest", () => ({
-  GenericRestAdapter: class MockGenericRest {
+vi.mock("@agentlink/adapter-generic-rest", () => {
+  class MockGenericRest {
     type = "generic_rest";
     version = "0.1.0";
-    initialize = vi.fn().mockResolvedValue(undefined);
     async executeTask() { return []; }
     async discoverAgents() { return []; }
-  },
-}));
+  }
+  // initialize on prototype so per-test prototype overrides work
+  (MockGenericRest.prototype as Record<string, unknown>).initialize = vi.fn().mockResolvedValue(undefined);
+  return { GenericRestAdapter: MockGenericRest };
+});
 
 // ── Tests ─────────────────────────────────────────────────────────────────────
 

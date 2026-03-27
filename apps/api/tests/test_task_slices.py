@@ -69,7 +69,7 @@ def open_caps() -> dict:
 
 async def enroll(client: AsyncClient, payload: dict, caps: dict) -> str:
     resp = await client.post("/nodes/enroll", json=payload)
-    assert resp.status_code == 200
+    assert resp.status_code == 201
     token = resp.json()["enrollment_token"]
     caps_resp = await client.post(
         f"/nodes/{payload['node_id']}/capabilities",
@@ -103,13 +103,14 @@ async def claim_and_fail(
     failure_class: str = "terminal",
 ) -> str | None:
     """Claim the next pending task and submit a failure. Returns task_id or None."""
-    claim_resp = await client.post(
-        f"/nodes/{node_id}/tasks/claim",
-        headers={"Authorization": f"Bearer {node_token}"},
-    )
+    node_headers = {"Authorization": f"Bearer {node_token}"}
+    tasks_resp = await client.get(f"/nodes/{node_id}/tasks", headers=node_headers)
+    if tasks_resp.status_code != 200 or not tasks_resp.json():
+        return None
+    task_id = tasks_resp.json()[0]["task_id"]
+    claim_resp = await client.post(f"/tasks/{task_id}/claim", headers=node_headers)
     if claim_resp.status_code != 200:
         return None
-    task_id = claim_resp.json()["task_id"]
     await client.post(
         f"/tasks/{task_id}/result",
         json={
@@ -195,17 +196,17 @@ async def test_failed_slice_excludes_pending_and_completed(
     await create_task(client)
 
     # Complete one task
-    claim_resp = await client.post(
-        f"/nodes/{enroll_payload['node_id']}/tasks/claim",
-        headers={"Authorization": f"Bearer {node_token}"},
-    )
-    if claim_resp.status_code == 200:
-        task_id = claim_resp.json()["task_id"]
-        await client.post(
-            f"/tasks/{task_id}/result",
-            json={"status": "completed", "artifacts": []},
-            headers={"Authorization": f"Bearer {node_token}"},
-        )
+    node_headers = {"Authorization": f"Bearer {node_token}"}
+    tasks_resp = await client.get(f"/nodes/{enroll_payload['node_id']}/tasks", headers=node_headers)
+    if tasks_resp.status_code == 200 and tasks_resp.json():
+        task_id = tasks_resp.json()[0]["task_id"]
+        claim_resp = await client.post(f"/tasks/{task_id}/claim", headers=node_headers)
+        if claim_resp.status_code == 200:
+            await client.post(
+                f"/tasks/{task_id}/result",
+                json={"status": "completed", "artifacts": []},
+                headers=node_headers,
+            )
 
     await create_task(client)  # a pending task
 

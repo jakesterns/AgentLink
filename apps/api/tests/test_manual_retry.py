@@ -18,6 +18,8 @@ Tests:
 Run: pytest apps/api/tests/test_manual_retry.py -v
 """
 
+from unittest.mock import patch
+
 import pytest
 from httpx import AsyncClient
 
@@ -25,7 +27,6 @@ from httpx import AsyncClient
 
 NODE_ID = "manual-retry-test-node"
 AGENT_ID = "manual-retry-agent-001"
-NODE_HEADERS = {"Authorization": f"Bearer {NODE_ID}"}
 
 
 @pytest.fixture
@@ -64,11 +65,14 @@ def agent_payload() -> dict:
     }
 
 
-async def enroll_and_publish(client: AsyncClient, enroll_payload: dict, agent_payload: dict) -> None:
+async def enroll_and_publish(client: AsyncClient, enroll_payload: dict, agent_payload: dict) -> str:
     resp = await client.post("/nodes/enroll", json=enroll_payload)
     assert resp.status_code == 201, f"enroll failed: {resp.text}"
-    resp = await client.post(f"/nodes/{NODE_ID}/capabilities", json=agent_payload, headers=NODE_HEADERS)
+    token = resp.json()["enrollment_token"]
+    node_headers = {"Authorization": f"Bearer {token}"}
+    resp = await client.post(f"/nodes/{NODE_ID}/capabilities", json=agent_payload, headers=node_headers)
     assert resp.status_code == 200, f"capability publish failed: {resp.text}"
+    return token
 
 
 async def create_task(client: AsyncClient, max_attempts: int = 1) -> str:
@@ -88,21 +92,28 @@ async def create_task(client: AsyncClient, max_attempts: int = 1) -> str:
 async def claim_and_fail(
     client: AsyncClient,
     task_id: str,
+    node_headers: dict,
     failure_class: str = "terminal",
 ) -> dict:
-    """Claim then immediately submit a failed result; return final task JSON."""
-    resp = await client.post(f"/tasks/{task_id}/claim", headers=NODE_HEADERS)
+    """Claim then immediately submit a failed result; return final task JSON.
+
+    Uses 0s retry delay so transient failures can be re-claimed immediately.
+    """
+    resp = await client.post(f"/tasks/{task_id}/claim", headers=node_headers)
     assert resp.status_code == 200, f"claim failed: {resp.text}"
-    resp = await client.post(
-        f"/tasks/{task_id}/result",
-        json={
-            "status": "failed",
-            "artifacts": [],
-            "error": {"code": "TEST_ERROR", "message": "deliberate failure"},
-            "failure_class": failure_class,
-        },
-        headers=NODE_HEADERS,
-    )
+    with patch("app.db.repository.settings") as mock_settings:
+        mock_settings.retry_base_delay_seconds = 0
+        mock_settings.retry_max_delay_seconds = 0
+        resp = await client.post(
+            f"/tasks/{task_id}/result",
+            json={
+                "status": "failed",
+                "artifacts": [],
+                "error": {"code": "TEST_ERROR", "message": "deliberate failure"},
+                "failure_class": failure_class,
+            },
+            headers=node_headers,
+        )
     assert resp.status_code == 200, f"submit result failed: {resp.text}"
     return resp.json()
 
@@ -117,16 +128,17 @@ async def test_manual_retry_transitions_failed_to_pending(
     """
     Manually retrying a failed task transitions it to pending.
     """
-    await enroll_and_publish(client, enroll_payload, agent_payload)
+    token = await enroll_and_publish(client, enroll_payload, agent_payload)
+    node_headers = {"Authorization": f"Bearer {token}"}
     task_id = await create_task(client)
-    await claim_and_fail(client, task_id)
+    await claim_and_fail(client, task_id, node_headers)
 
     # Verify task is failed
     resp = await client.get(f"/tasks/{task_id}")
     assert resp.json()["status"] == "failed"
 
     # Operator manually retries
-    resp = await client.post(f"/tasks/{task_id}/retry", headers=operator_headers)
+    resp = await client.post(f"/tasks/{task_id}/retry", json={}, headers=operator_headers)
     assert resp.status_code == 200, resp.text
     data = resp.json()
     assert data["status"] == "pending"
@@ -140,10 +152,11 @@ async def test_manual_retry_increments_max_attempts(
     """
     manual_retry() increments max_attempts by 1 to authorise the new attempt.
     """
-    await enroll_and_publish(client, enroll_payload, agent_payload)
+    token = await enroll_and_publish(client, enroll_payload, agent_payload)
+    node_headers = {"Authorization": f"Bearer {token}"}
     task_id = await create_task(client, max_attempts=2)
-    await claim_and_fail(client, task_id)
-    await claim_and_fail(client, task_id, failure_class="transient")  # exhausts transient attempts
+    await claim_and_fail(client, task_id, node_headers, failure_class="transient")  # attempt 1 → requeued
+    await claim_and_fail(client, task_id, node_headers, failure_class="transient")  # attempt 2 → exhausted
 
     # Verify task is failed (exhausted)
     task_before = await client.get(f"/tasks/{task_id}")
@@ -151,7 +164,7 @@ async def test_manual_retry_increments_max_attempts(
     max_before = task_before.json()["max_attempts"]
 
     # Manual retry
-    resp = await client.post(f"/tasks/{task_id}/retry", headers=operator_headers)
+    resp = await client.post(f"/tasks/{task_id}/retry", json={}, headers=operator_headers)
     assert resp.status_code == 200
     data = resp.json()
     assert data["max_attempts"] == max_before + 1
@@ -164,9 +177,10 @@ async def test_manual_retry_preserves_attempt_count(
     """
     manual_retry() does NOT reset attempt_count — history is preserved.
     """
-    await enroll_and_publish(client, enroll_payload, agent_payload)
+    token = await enroll_and_publish(client, enroll_payload, agent_payload)
+    node_headers = {"Authorization": f"Bearer {token}"}
     task_id = await create_task(client)
-    await claim_and_fail(client, task_id)
+    await claim_and_fail(client, task_id, node_headers)
 
     # Claim increments attempt_count to 1; verify before retry
     task_before = await client.get(f"/tasks/{task_id}")
@@ -174,7 +188,7 @@ async def test_manual_retry_preserves_attempt_count(
     assert attempt_before == 1
 
     # Manual retry — attempt_count should remain unchanged
-    resp = await client.post(f"/tasks/{task_id}/retry", headers=operator_headers)
+    resp = await client.post(f"/tasks/{task_id}/retry", json={}, headers=operator_headers)
     assert resp.status_code == 200
     assert resp.json()["attempt_count"] == attempt_before
 
@@ -186,19 +200,20 @@ async def test_manual_retry_clears_retry_after(
     """
     manual_retry() clears retry_after so the task is immediately eligible.
     """
-    await enroll_and_publish(client, enroll_payload, agent_payload)
+    token = await enroll_and_publish(client, enroll_payload, agent_payload)
+    node_headers = {"Authorization": f"Bearer {token}"}
     # max_attempts=3 so a transient failure sets retry_after backoff
     task_id = await create_task(client, max_attempts=3)
-    await claim_and_fail(client, task_id, failure_class="transient")
+    await claim_and_fail(client, task_id, node_headers, failure_class="transient")
 
     # After transient requeue the task has retry_after set (M19 backoff)
     # Force it to failed by exhausting attempts (claim again and fail terminal)
     # Re-claim via direct DB is cumbersome in integration test; instead create
     # a fresh terminal-failed task and verify retry_after is null after manual_retry.
     task_id2 = await create_task(client)
-    await claim_and_fail(client, task_id2)
+    await claim_and_fail(client, task_id2, node_headers)
 
-    resp = await client.post(f"/tasks/{task_id2}/retry", headers=operator_headers)
+    resp = await client.post(f"/tasks/{task_id2}/retry", json={}, headers=operator_headers)
     assert resp.status_code == 200
     # retry_after must be null — no backoff on manual retry
     assert resp.json()["retry_after"] is None
@@ -211,11 +226,12 @@ async def test_manual_retry_preserves_last_failure_class(
     """
     manual_retry() preserves last_failure_class so failure history is visible.
     """
-    await enroll_and_publish(client, enroll_payload, agent_payload)
+    token = await enroll_and_publish(client, enroll_payload, agent_payload)
+    node_headers = {"Authorization": f"Bearer {token}"}
     task_id = await create_task(client)
-    await claim_and_fail(client, task_id, failure_class="terminal")
+    await claim_and_fail(client, task_id, node_headers, failure_class="terminal")
 
-    resp = await client.post(f"/tasks/{task_id}/retry", headers=operator_headers)
+    resp = await client.post(f"/tasks/{task_id}/retry", json={}, headers=operator_headers)
     assert resp.status_code == 200
     # last_failure_class from the prior failure is preserved
     assert resp.json()["last_failure_class"] == "terminal"
@@ -229,7 +245,7 @@ async def test_manual_retry_pending_task_rejected(
     await enroll_and_publish(client, enroll_payload, agent_payload)
     task_id = await create_task(client)
 
-    resp = await client.post(f"/tasks/{task_id}/retry", headers=operator_headers)
+    resp = await client.post(f"/tasks/{task_id}/retry", json={}, headers=operator_headers)
     assert resp.status_code == 409
     assert "failed" in resp.json()["detail"].lower()
 
@@ -243,7 +259,7 @@ async def test_manual_retry_cancelled_task_rejected(
     task_id = await create_task(client)
     await client.post(f"/tasks/{task_id}/cancel", json={"reason": "test"}, headers=operator_headers)
 
-    resp = await client.post(f"/tasks/{task_id}/retry", headers=operator_headers)
+    resp = await client.post(f"/tasks/{task_id}/retry", json={}, headers=operator_headers)
     assert resp.status_code == 409
 
 
@@ -252,16 +268,17 @@ async def test_manual_retry_completed_task_rejected(
     client: AsyncClient, enroll_payload: dict, agent_payload: dict, operator_headers: dict
 ) -> None:
     """Completed tasks cannot be manually retried (409)."""
-    await enroll_and_publish(client, enroll_payload, agent_payload)
+    token = await enroll_and_publish(client, enroll_payload, agent_payload)
+    node_headers = {"Authorization": f"Bearer {token}"}
     task_id = await create_task(client)
-    await client.post(f"/tasks/{task_id}/claim", headers=NODE_HEADERS)
+    await client.post(f"/tasks/{task_id}/claim", headers=node_headers)
     await client.post(
         f"/tasks/{task_id}/result",
         json={"status": "completed", "artifacts": [], "error": None},
-        headers=NODE_HEADERS,
+        headers=node_headers,
     )
 
-    resp = await client.post(f"/tasks/{task_id}/retry", headers=operator_headers)
+    resp = await client.post(f"/tasks/{task_id}/retry", json={}, headers=operator_headers)
     assert resp.status_code == 409
 
 
@@ -270,16 +287,17 @@ async def test_manual_retry_requires_operator_auth(
     client: AsyncClient, enroll_payload: dict, agent_payload: dict
 ) -> None:
     """Manual retry without operator token → 403 (no header)."""
-    await enroll_and_publish(client, enroll_payload, agent_payload)
+    token = await enroll_and_publish(client, enroll_payload, agent_payload)
+    node_headers = {"Authorization": f"Bearer {token}"}
     task_id = await create_task(client)
-    await claim_and_fail(client, task_id)
+    await claim_and_fail(client, task_id, node_headers)
 
     # No auth header
-    resp = await client.post(f"/tasks/{task_id}/retry")
+    resp = await client.post(f"/tasks/{task_id}/retry", json={})
     assert resp.status_code == 403
 
     # Node token is not accepted for operator endpoints
-    resp = await client.post(f"/tasks/{task_id}/retry", headers=NODE_HEADERS)
+    resp = await client.post(f"/tasks/{task_id}/retry", json={}, headers=node_headers)
     assert resp.status_code == 401
 
 
@@ -288,11 +306,12 @@ async def test_manual_retry_emits_audit_event(
     client: AsyncClient, enroll_payload: dict, agent_payload: dict, operator_headers: dict
 ) -> None:
     """task_manually_retried audit event is emitted on success."""
-    await enroll_and_publish(client, enroll_payload, agent_payload)
+    token = await enroll_and_publish(client, enroll_payload, agent_payload)
+    node_headers = {"Authorization": f"Bearer {token}"}
     task_id = await create_task(client)
-    await claim_and_fail(client, task_id)
+    await claim_and_fail(client, task_id, node_headers)
 
-    await client.post(f"/tasks/{task_id}/retry", headers=operator_headers)
+    await client.post(f"/tasks/{task_id}/retry", json={}, headers=operator_headers)
 
     audit_resp = await client.get(
         "/audit/events",
@@ -318,23 +337,24 @@ async def test_manual_retry_task_becomes_claimable(
     client: AsyncClient, enroll_payload: dict, agent_payload: dict, operator_headers: dict
 ) -> None:
     """After manual retry the task can be claimed and completed by the node."""
-    await enroll_and_publish(client, enroll_payload, agent_payload)
+    token = await enroll_and_publish(client, enroll_payload, agent_payload)
+    node_headers = {"Authorization": f"Bearer {token}"}
     task_id = await create_task(client)
-    await claim_and_fail(client, task_id)
+    await claim_and_fail(client, task_id, node_headers)
 
     # Manual retry → pending
-    resp = await client.post(f"/tasks/{task_id}/retry", headers=operator_headers)
+    resp = await client.post(f"/tasks/{task_id}/retry", json={}, headers=operator_headers)
     assert resp.status_code == 200
     assert resp.json()["status"] == "pending"
 
     # Node claims and completes
-    claim_resp = await client.post(f"/tasks/{task_id}/claim", headers=NODE_HEADERS)
+    claim_resp = await client.post(f"/tasks/{task_id}/claim", headers=node_headers)
     assert claim_resp.status_code == 200
 
     result_resp = await client.post(
         f"/tasks/{task_id}/result",
         json={"status": "completed", "artifacts": [], "error": None},
-        headers=NODE_HEADERS,
+        headers=node_headers,
     )
     assert result_resp.status_code == 200
     assert result_resp.json()["status"] == "completed"
@@ -348,16 +368,17 @@ async def test_manual_retry_of_exhausted_transient_failure(
     Operator can manually retry a retry-exhausted transient failure.
     max_attempts is incremented beyond the original limit.
     """
-    await enroll_and_publish(client, enroll_payload, agent_payload)
+    token = await enroll_and_publish(client, enroll_payload, agent_payload)
+    node_headers = {"Authorization": f"Bearer {token}"}
     # max_attempts=1 → first transient failure exhausts retries immediately
     task_id = await create_task(client, max_attempts=1)
-    final = await claim_and_fail(client, task_id, failure_class="transient")
+    final = await claim_and_fail(client, task_id, node_headers, failure_class="transient")
     assert final["status"] == "failed"
     assert final["last_failure_class"] == "transient"
     assert final["max_attempts"] == 1
 
     # Manual retry
-    resp = await client.post(f"/tasks/{task_id}/retry", headers=operator_headers)
+    resp = await client.post(f"/tasks/{task_id}/retry", json={}, headers=operator_headers)
     assert resp.status_code == 200
     data = resp.json()
     assert data["status"] == "pending"
