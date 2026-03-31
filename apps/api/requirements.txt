@@ -16,7 +16,7 @@ PyJWT==2.10.1
 
 # Database (Milestone 3)
 sqlalchemy==2.0.36
-alembic==1.14.0
+alembic==1.18.4
 asyncpg==0.30.0        # async PostgreSQL driver
 aiosqlite==0.20.0      # async SQLite driver (used for tests)
 
