@@ -1,0 +1,22 @@
+# CODEOWNERS
+# https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/about-code-owners
+
+# Default owner for everything
+*                   @jakesterns
+
+# Repository metadata and CI
+.github/            @jakesterns
+scripts/            @jakesterns
+
+# Applications
+apps/api/           @jakesterns
+apps/web/           @jakesterns
+apps/node/          @jakesterns
+
+# Packages and adapters
+packages/           @jakesterns
+adapters/           @jakesterns
+
+# Docs and infra
+docs/               @jakesterns
+infra/              @jakesterns

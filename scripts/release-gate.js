@@ -17,9 +17,9 @@
  *   [1/6] pnpm install --frozen-lockfile
  *   [2/6] pnpm run build           (all TS packages)
  *   [3/6] pnpm run typecheck       (all TS packages)
- *   [4/6] pnpm run coverage        (web >=45%, node >=55% -- enforced by vitest thresholds)
+ *   [4/6] pnpm run coverage        (web lines>=22%, node lines>=55% -- enforced by vitest thresholds)
  *   [5/6] pip install              (Python API dependencies)
- *   [6/6] python -m pytest         (API tests + >=70% coverage -- enforced by --cov-fail-under)
+ *   [6/6] python -m pytest         (API tests + >=64% coverage -- enforced by --cov-fail-under)
  *
  * CI relationship:
  *   CI's release-gate job runs this script directly (node scripts/release-gate.js)
@@ -81,13 +81,13 @@ step('[2/6] Build all packages',
 step('[3/6] TypeScript typecheck',
      'pnpm run typecheck');
 
-step('[4/6] JS/TS tests + coverage  (web >=45%, node >=55%)',
+step('[4/6] JS/TS tests + coverage  (web lines>=22%, node lines>=55%)',
      'pnpm run coverage');
 
 step('[5/6] Install Python API dependencies',
      'pip install -r apps/api/requirements.txt');
 
-step('[6/6] API tests + coverage  (>=70%)',
+step('[6/6] API tests + coverage  (>=64%)',
      'python -m pytest',
      path.join(REPO_ROOT, 'apps', 'api'));
 

@@ -1,6 +1,7 @@
 {
   "name": "@agentlink/adapter-generic-rest",
   "version": "0.1.0",
+  "private": true,
   "description": "AgentLink adapter for any agent-like service reachable over REST",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",

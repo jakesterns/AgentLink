@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+
+contact_links:
+  - name: General questions & discussion
+    url: https://github.com/jakesterns/AgentLink/discussions
+    about: >
+      For questions, ideas, or anything that is not a bug or feature request,
+      use GitHub Discussions. (Discussions will be enabled at public launch.)

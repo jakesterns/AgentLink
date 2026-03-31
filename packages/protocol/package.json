@@ -1,6 +1,7 @@
 {
   "name": "@agentlink/protocol",
   "version": "0.1.0",
+  "private": true,
   "description": "AgentLink shared protocol types, enums, interfaces, and domain models",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",

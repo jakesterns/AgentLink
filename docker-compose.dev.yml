@@ -9,6 +9,9 @@
 # directly via pnpm dev for faster development iteration,
 # not inside containers during local dev.
 #
+# LOCAL DEVELOPMENT ONLY. Credentials in this file are intentionally
+# simple dev defaults. Never use these values in a production environment.
+#
 # Usage:
 #   docker compose -f docker-compose.dev.yml up
 #   make docker-up

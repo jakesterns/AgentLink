@@ -68,6 +68,7 @@ credentials/
 
 # Test coverage
 coverage/
+coverage.xml
 .nyc_output/
 htmlcov/
 
@@ -75,3 +76,6 @@ htmlcov/
 *.db
 *.sqlite
 *.sqlite3
+
+# GitHub settings exports (may contain tokens/credentials)
+github-settings-export/
