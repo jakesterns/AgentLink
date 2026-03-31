@@ -43,7 +43,7 @@ jobs:
       # Both must be available before the script runs.
 
       - name: Set up pnpm
-        uses: pnpm/action-setup@v4
+        uses: pnpm/action-setup@v5
         # version is read from packageManager field in package.json (pnpm@9.15.0)
 
       - name: Set up Node.js
