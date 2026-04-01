@@ -65,7 +65,7 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.auth import require_operator_auth
+from app.auth import OperatorContext, require_operator_auth
 from app.database import get_db
 from app.db.repository import AuditRepository
 from app.models.audit import AuditEventPage
@@ -82,13 +82,13 @@ def get_audit_repo(
 
 @router.get("/events", response_model=AuditEventPage)
 async def list_audit_events(
-    auth_operator: Annotated[str, Depends(require_operator_auth)],
+    auth_operator: Annotated[OperatorContext, Depends(require_operator_auth)],
     resource_id: str | None = None,
     actor_id: str | None = None,
     action: AuditAction | None = None,
     actor_type: Literal["node", "user", "operator", "system"] | None = None,
-    # M28: constrained; FastAPI returns 422 for any value not in this set.
-    resource_type: Literal["task", "node"] | None = None,
+    # M28/Phase 4: constrained; FastAPI returns 422 for any value not in this set.
+    resource_type: Literal["task", "node", "org", "membership", "invite", "trust_link"] | None = None,
     from_dt: datetime | None = None,
     to_dt: datetime | None = None,
     limit: int = 50,
@@ -177,6 +177,7 @@ async def list_audit_events(
             limit=effective_limit,
             offset=effective_offset,
             cursor=effective_cursor,
+            org_id=auth_operator.org_id,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc

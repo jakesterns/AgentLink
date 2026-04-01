@@ -30,6 +30,9 @@ export * from "./heartbeat";
 // Adapter contract — implement this to add a new runtime
 export * from "./adapter";
 
+// Organization / membership / invite / trust-link types (Phase 4)
+export * from "./org";
+
 // Real-time WebSocket message types (M8)
 export * from "./ws";
 

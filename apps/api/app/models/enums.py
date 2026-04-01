@@ -101,6 +101,36 @@ class AuditAction(str, Enum):
     node_disconnected = "node_disconnected"
     invite_sent = "invite_sent"
     invite_accepted = "invite_accepted"
+    invite_revoked = "invite_revoked"
+    invite_failed = "invite_failed"
+    member_added = "member_added"
+    member_removed = "member_removed"
+    member_role_changed = "member_role_changed"
+    org_created = "org_created"
+    trust_link_created = "trust_link_created"
+    trust_link_revoked = "trust_link_revoked"
+
+
+class OrgRole(str, Enum):
+    """Organization membership roles — ordered by privilege level."""
+    owner = "owner"
+    admin = "admin"
+    operator = "operator"
+    viewer = "viewer"
+
+
+class InviteStatus(str, Enum):
+    """Lifecycle states for organization invitations."""
+    pending = "pending"
+    accepted = "accepted"
+    revoked = "revoked"
+    expired = "expired"
+
+
+class TrustLinkStatus(str, Enum):
+    """Lifecycle states for peer trust links."""
+    active = "active"
+    revoked = "revoked"
 
 
 class PrivacyClass(str, Enum):

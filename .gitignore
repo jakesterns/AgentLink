@@ -16,6 +16,7 @@ out/
 .env.local
 .env.*.local
 !.env.example
+.claude/
 
 # Python
 __pycache__/

@@ -58,7 +58,7 @@ export interface AuditEvent {
    * "node" — node and agent inventory events (linked, connected, disconnected, agent_exposed)
    * Absent for system events with no associated resource.
    */
-  resource_type?: "task" | "node";
+  resource_type?: "task" | "node" | "org" | "membership" | "invite" | "trust_link";
 
   /**
    * Whether the action succeeded or was blocked.

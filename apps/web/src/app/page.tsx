@@ -5,14 +5,10 @@
  * pending approvals badge, and top-level navigation.
  *
  * Implemented as a React Server Component — data fetched at render time.
- *
- * TODO (Phase 8):
- *  - Surface recent audit events on the home page (requires operator session)
- *  - Add operator-auth status indicator (link to /operator/login or show logged-in state)
  */
 
 import { PROTOCOL_VERSION } from "@agentlink/protocol";
-import { fetchNodes, fetchTasks, checkApiHealth } from "../lib/api";
+import { fetchNodes, fetchTasks, checkApiHealth, fetchPendingApprovalCount } from "../lib/api";
 
 // ── Sub-components ────────────────────────────────────────────────────────────
 
@@ -69,14 +65,15 @@ function StatCard({
 // ── Page ──────────────────────────────────────────────────────────────────────
 
 export default async function DashboardPage() {
-  // Fetch in parallel — failures handled gracefully per field.
-  const [apiHealthy, nodes, tasks] = await Promise.all([
+  const [apiHealthy, nodes, tasks, pendingApprovals] = await Promise.all([
     checkApiHealth(),
     fetchNodes().catch(() => []),
     fetchTasks({ limit: 200 }).catch(() => ({ tasks: [], total: 0, limit: 200, offset: 0 })),
+    fetchPendingApprovalCount().catch(() => 0),
   ]);
 
   const onlineNodes = nodes.filter((n) => n.status === "online").length;
+  const offlineNodes = nodes.filter((n) => n.status === "offline").length;
   const activeTasks = tasks.tasks.filter(
     (t) => t.status === "pending" || t.status === "executing"
   ).length;
@@ -93,7 +90,7 @@ export default async function DashboardPage() {
       <div style={{ marginBottom: "2.5rem" }}>
         <h1 style={{ fontSize: "2rem", fontWeight: 700 }}>AgentLink</h1>
         <p style={{ color: "var(--muted)", marginTop: "0.5rem" }}>
-          Secure local-first network layer for AI agents, runtimes, and automations.
+          Secure local-first agent orchestration — auditable task routing, human approvals, multi-node execution.
         </p>
       </div>
 
@@ -129,9 +126,12 @@ export default async function DashboardPage() {
       >
         <StatCard label="Enrolled Nodes" value={nodes.length} href="/nodes" />
         <StatCard label="Online" value={onlineNodes} href="/nodes" />
+        {offlineNodes > 0 && (
+          <StatCard label="Offline" value={offlineNodes} href="/nodes" />
+        )}
         <StatCard label="Active Tasks" value={activeTasks} href="/tasks" />
         <StatCard label="Total Tasks" value={tasks.total} href="/tasks" />
-        <StatCard label="Approvals" value="→" href="/approvals" />
+        <StatCard label="Pending Approvals" value={pendingApprovals} href="/approvals" />
         <StatCard label="Protocol" value={PROTOCOL_VERSION} />
       </div>
 
@@ -146,12 +146,46 @@ export default async function DashboardPage() {
       >
         <a href="/nodes">Nodes</a>
         <a href="/tasks">Tasks</a>
+        <a href="/tasks/new">Submit Task</a>
         <a href="/approvals">Approvals</a>
         <a href="/audit">Audit Log</a>
         <a href="/operator/login">Operator Login</a>
-        <a href="/agents" style={{ color: "var(--muted)" }}>Agents (Phase 3)</a>
-        <a href="/settings" style={{ color: "var(--muted)" }}>Settings (Phase 8)</a>
       </nav>
+
+      {/* Empty state guidance */}
+      {nodes.length === 0 && apiHealthy && (
+        <div
+          style={{
+            marginTop: "2rem",
+            padding: "1.5rem",
+            border: "1px dashed var(--border)",
+            borderRadius: "8px",
+            fontSize: "0.875rem",
+            color: "var(--muted)",
+          }}
+        >
+          <strong style={{ color: "var(--foreground)" }}>Getting started</strong>
+          <p style={{ marginTop: "0.5rem" }}>
+            No nodes are enrolled yet. Start a node daemon to register with the control plane:
+          </p>
+          <pre
+            style={{
+              marginTop: "0.5rem",
+              padding: "0.75rem",
+              background: "var(--background)",
+              border: "1px solid var(--border)",
+              borderRadius: "4px",
+              fontSize: "0.8125rem",
+              overflow: "auto",
+            }}
+          >
+            cd apps/node{"\n"}pnpm dev
+          </pre>
+          <p style={{ marginTop: "0.75rem" }}>
+            Then submit a task from the <a href="/tasks/new">Submit Task</a> page to see the full lifecycle.
+          </p>
+        </div>
+      )}
     </main>
   );
 }

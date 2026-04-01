@@ -40,6 +40,9 @@ export interface Task {
   /** Globally unique task identifier. */
   task_id: string;
 
+  /** Organization this task belongs to (Phase 4). */
+  org_id?: string;
+
   /**
    * Categorizes the type of work.
    * Examples: "research", "code_generation", "data_analysis", "image_generation"

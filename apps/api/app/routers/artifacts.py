@@ -32,8 +32,9 @@ from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.auth import OperatorContext, require_auth_or_demo
 from app.database import get_db
-from app.db.repository import ArtifactRepository
+from app.db.repository import ArtifactRepository, TaskRepository
 from app.models.task import Artifact
 from app.services.artifact_store import ArtifactStore, get_artifact_store, FILE, EXPIRED
 
@@ -46,6 +47,12 @@ def get_artifact_repo(
     return ArtifactRepository(session)
 
 
+def get_task_repo(
+    session: Annotated[AsyncSession, Depends(get_db)],
+) -> TaskRepository:
+    return TaskRepository(session)
+
+
 # ── Metadata ──────────────────────────────────────────────────────────────────
 
 
@@ -53,6 +60,8 @@ def get_artifact_repo(
 async def get_artifact(
     artifact_id: str,
     artifact_repo: Annotated[ArtifactRepository, Depends(get_artifact_repo)],
+    task_repo: Annotated[TaskRepository, Depends(get_task_repo)],
+    auth: Annotated[OperatorContext | None, Depends(require_auth_or_demo)] = None,
 ) -> Artifact:
     """
     Return full artifact metadata for a given artifact ID.
@@ -69,6 +78,11 @@ async def get_artifact(
     artifact = await artifact_repo.get_artifact_model(artifact_id)
     if artifact is None:
         raise HTTPException(status_code=404, detail=f"Artifact {artifact_id!r} not found")
+    # Org scoping through parent task
+    if auth and artifact.task_id:
+        task = await task_repo.get(artifact.task_id)
+        if task and task.org_id and task.org_id != auth.org_id:
+            raise HTTPException(status_code=404, detail=f"Artifact {artifact_id!r} not found")
     return artifact
 
 
@@ -79,7 +93,9 @@ async def get_artifact(
 async def get_artifact_payload(
     artifact_id: str,
     artifact_repo: Annotated[ArtifactRepository, Depends(get_artifact_repo)],
+    task_repo: Annotated[TaskRepository, Depends(get_task_repo)],
     artifact_store: Annotated[ArtifactStore, Depends(get_artifact_store)],
+    auth: Annotated[OperatorContext | None, Depends(require_auth_or_demo)] = None,
 ) -> Response:
     """
     Retrieve the raw payload for an artifact.

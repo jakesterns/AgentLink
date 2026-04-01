@@ -7,7 +7,7 @@
 #   - Docker + Docker Compose
 
 .PHONY: help install build dev typecheck lint test coverage validate release-gate clean \
-        api-install api-dev api-migrate \
+        api-install api-dev api-migrate api-seed-demo \
         api-test api-coverage \
         docker-up docker-down docker-build \
         bootstrap
@@ -31,7 +31,9 @@ help:
 	@echo "  clean          Remove build artifacts and node_modules"
 	@echo ""
 	@echo "  api-install    Install Python deps for apps/api"
+	@echo "  api-migrate    Apply Alembic migrations (alembic upgrade head)"
 	@echo "  api-dev        Start FastAPI dev server"
+	@echo "  api-seed-demo  Seed local demo data (nodes, agents, tasks, audit events)"
 	@echo "  api-test       Run Python API tests (pytest with coverage)"
 	@echo "  api-coverage   Alias for api-test (coverage always included)"
 	@echo ""
@@ -83,6 +85,12 @@ clean:
 # ─────────────────────────────────────────────
 api-install:
 	cd apps/api && pip install -r requirements.txt
+
+api-migrate:
+	cd apps/api && alembic upgrade head
+
+api-seed-demo:
+	cd apps/api && python scripts/seed_demo.py
 
 api-test:
 	cd apps/api && python -m pytest

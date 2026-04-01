@@ -47,6 +47,7 @@ class PolicyDecision(BaseModel):
 
 class Task(BaseModel):
     task_id: str
+    org_id: str | None = None
     task_type: str
     requester_node_id: str
     requester_user_id: str

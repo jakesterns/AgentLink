@@ -21,7 +21,7 @@
  *  - Add SWR or React Query for client-side polling/refresh
  */
 
-import type { Artifact, AuditEvent, AuditEventPage, Node, NodeActivity, NodeQueueHealth, CapabilitySummary, AgentCard, Task, TaskPage, TaskPayload } from "@agentlink/protocol";
+import type { Artifact, AuditEvent, AuditEventPage, Node, NodeActivity, NodeQueueHealth, CapabilitySummary, AgentCard, Task, TaskPage, TaskPayload, Organization, OrgMembership, OrgInvite, InviteResponse, TrustLink } from "@agentlink/protocol";
 
 const API_URL =
   process.env["NEXT_PUBLIC_API_URL"] ?? "http://localhost:8000";
@@ -431,7 +431,7 @@ export async function operatorLogin(
     throw new Error(data.detail ?? `Login failed (HTTP ${res.status})`);
   }
 
-  return res.json() as Promise<{ operator_id: string; token: string; expires_at: string }>;
+  return res.json() as Promise<{ operator_id: string; token: string; expires_at: string; org_id: string; role: string }>;
 }
 
 /**
@@ -442,7 +442,7 @@ export async function operatorLogin(
  */
 export async function operatorRefresh(
   token: string
-): Promise<{ operator_id: string; token: string; expires_at: string }> {
+): Promise<{ operator_id: string; token: string; expires_at: string; org_id: string; role: string }> {
   const res = await fetch(`${API_URL}/operator/refresh`, {
     method: "POST",
     headers: { Authorization: `Bearer ${token}` },
@@ -454,7 +454,7 @@ export async function operatorRefresh(
     throw new Error(data.detail ?? `Refresh failed (HTTP ${res.status})`);
   }
 
-  return res.json() as Promise<{ operator_id: string; token: string; expires_at: string }>;
+  return res.json() as Promise<{ operator_id: string; token: string; expires_at: string; org_id: string; role: string }>;
 }
 
 /**
@@ -636,5 +636,84 @@ export async function checkApiHealth(): Promise<boolean> {
     return data.status === "ok";
   } catch {
     return false;
+  }
+}
+
+// ── Organization queries ────────────────────────────────────────────────────
+
+export async function fetchOrgs(sessionToken: string): Promise<Organization[]> {
+  const res = await fetch(`${API_URL}/orgs`, {
+    headers: { Authorization: `Bearer ${sessionToken}` },
+    cache: "no-store",
+  });
+  if (!res.ok) throw new Error(`Failed to fetch orgs (HTTP ${res.status})`);
+  return res.json() as Promise<Organization[]>;
+}
+
+export async function fetchOrgMembers(orgId: string, sessionToken: string): Promise<OrgMembership[]> {
+  const res = await fetch(`${API_URL}/orgs/${orgId}/members`, {
+    headers: { Authorization: `Bearer ${sessionToken}` },
+    cache: "no-store",
+  });
+  if (!res.ok) throw new Error(`Failed to fetch members (HTTP ${res.status})`);
+  return res.json() as Promise<OrgMembership[]>;
+}
+
+export async function createInvite(
+  orgId: string,
+  role: string,
+  expiresHours: number,
+  sessionToken: string,
+): Promise<InviteResponse> {
+  const res = await fetch(`${API_URL}/orgs/${orgId}/invites`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${sessionToken}`,
+    },
+    body: JSON.stringify({ role, expires_hours: expiresHours }),
+    cache: "no-store",
+  });
+  if (!res.ok) {
+    const data = await res.json().catch(() => ({ detail: res.statusText })) as { detail?: string };
+    throw new Error(data.detail ?? `Failed to create invite (HTTP ${res.status})`);
+  }
+  return res.json() as Promise<InviteResponse>;
+}
+
+export async function acceptInvite(
+  inviteToken: string,
+  operatorId: string,
+  sessionToken: string,
+): Promise<OrgMembership> {
+  const res = await fetch(`${API_URL}/orgs/invites/accept`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${sessionToken}`,
+    },
+    body: JSON.stringify({ invite_token: inviteToken, operator_id: operatorId }),
+    cache: "no-store",
+  });
+  if (!res.ok) {
+    const data = await res.json().catch(() => ({ detail: res.statusText })) as { detail?: string };
+    throw new Error(data.detail ?? `Failed to accept invite (HTTP ${res.status})`);
+  }
+  return res.json() as Promise<OrgMembership>;
+}
+
+export async function fetchPendingApprovalCount(sessionToken?: string): Promise<number> {
+  try {
+    const headers: Record<string, string> = {};
+    if (sessionToken) headers["Authorization"] = `Bearer ${sessionToken}`;
+    const res = await fetch(`${API_URL}/tasks/pending-approval`, {
+      headers,
+      cache: "no-store",
+    });
+    if (!res.ok) return 0;
+    const tasks = await res.json() as Task[];
+    return tasks.length;
+  } catch {
+    return 0;
   }
 }

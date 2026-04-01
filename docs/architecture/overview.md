@@ -1,6 +1,6 @@
 # AgentLink — Architecture Overview
 
-> Status: Phase 1 (Milestone 1 — Monorepo Scaffold)
+> Status: Multi-user MVP (Phase 4)
 > Protocol version: 0.1.0
 
 ---
