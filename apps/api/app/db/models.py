@@ -16,10 +16,13 @@ Schema design notes:
     avoid shadowing SQLAlchemy's class-level `Base.metadata` attribute.
     The database column is still named "metadata".
 
-TODO (Phase 7+):
-  - Add org_memberships and trust_links tables for peer-to-peer linking
-  - Add policies table for persistent rule sets
-  - ArtifactRecord (M13): stores artifact metadata and either the inline
+Multi-user models (Phase 4):
+  - OrganizationRecord: shared workspace scoping all resources
+  - OrgMembershipRecord: ties operators to organizations with RBAC roles
+  - OrgInviteRecord: short-lived invite tokens for joining an org
+  - TrustLinkRecord: peer-to-peer trust relationships between nodes
+
+  ArtifactRecord (M13): stores artifact metadata and either the inline
     payload or a filesystem path depending on storage_mode.
 """
 
@@ -130,6 +133,7 @@ class TaskRecord(Base):
     __tablename__ = "tasks"
 
     task_id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    org_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     task_type: Mapped[str] = mapped_column(String(128), nullable=False)
     requester_node_id: Mapped[str] = mapped_column(String(64), nullable=False)
     requester_user_id: Mapped[str] = mapped_column(String(128), nullable=False)
@@ -226,6 +230,102 @@ class ArtifactRecord(Base):
         )
 
 
+class OrganizationRecord(Base):
+    """
+    Shared workspace that scopes all resources (nodes, tasks, artifacts, audit).
+
+    Every resource belongs to exactly one organization. The default bootstrap
+    creates a single 'default' organization for backward compatibility.
+    """
+
+    __tablename__ = "organizations"
+
+    org_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    name: Mapped[str] = mapped_column(String(255), nullable=False)
+    slug: Mapped[str] = mapped_column(String(128), nullable=False, unique=True)
+    description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+    def __repr__(self) -> str:
+        return f"<OrganizationRecord {self.org_id!r} slug={self.slug!r}>"
+
+
+class OrgMembershipRecord(Base):
+    """
+    Ties an operator to an organization with a specific RBAC role.
+
+    Roles: owner, admin, operator, viewer.
+    An operator can belong to multiple organizations.
+    """
+
+    __tablename__ = "org_memberships"
+
+    membership_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    org_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("organizations.org_id", ondelete="CASCADE"), nullable=False
+    )
+    operator_id: Mapped[str] = mapped_column(String(128), nullable=False)
+    role: Mapped[str] = mapped_column(String(32), nullable=False, default="operator")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+    def __repr__(self) -> str:
+        return f"<OrgMembershipRecord org={self.org_id!r} operator={self.operator_id!r} role={self.role!r}>"
+
+
+class OrgInviteRecord(Base):
+    """
+    Short-lived invitation token for joining an organization.
+
+    Lifecycle: pending → accepted | revoked | expired
+    The invite_token is a cryptographically random string generated server-side.
+    """
+
+    __tablename__ = "org_invites"
+
+    invite_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    org_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("organizations.org_id", ondelete="CASCADE"), nullable=False
+    )
+    invited_by: Mapped[str] = mapped_column(String(128), nullable=False)
+    invite_token: Mapped[str] = mapped_column(String(128), nullable=False, unique=True)
+    role: Mapped[str] = mapped_column(String(32), nullable=False, default="operator")
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default="pending")
+    accepted_by: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+    def __repr__(self) -> str:
+        return f"<OrgInviteRecord {self.invite_id!r} org={self.org_id!r} status={self.status!r}>"
+
+
+class TrustLinkRecord(Base):
+    """
+    Peer-to-peer trust relationship between two nodes.
+
+    Establishes that node_a trusts node_b for cross-node task routing.
+    Trust links are directional: node_a → node_b does not imply node_b → node_a.
+    """
+
+    __tablename__ = "trust_links"
+
+    link_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    org_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("organizations.org_id", ondelete="CASCADE"), nullable=False
+    )
+    node_a_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    node_b_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default="active")
+    created_by: Mapped[str] = mapped_column(String(128), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+    def __repr__(self) -> str:
+        return f"<TrustLinkRecord {self.link_id!r} {self.node_a_id!r}→{self.node_b_id!r}>"
+
+
 class AuditEventRecord(Base):
     """
     Immutable record of a meaningful system action.
@@ -238,6 +338,7 @@ class AuditEventRecord(Base):
     __tablename__ = "audit_events"
 
     event_id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    org_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     action: Mapped[str] = mapped_column(String(64), nullable=False)
     node_id: Mapped[str] = mapped_column(String(64), nullable=False, default="control_plane")
     actor_id: Mapped[str] = mapped_column(String(128), nullable=False)

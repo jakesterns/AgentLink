@@ -44,6 +44,8 @@ import { operatorLogin, operatorRefresh, operatorLogout } from "../lib/api";
 const LS_TOKEN_KEY = "agentlink_operator_token";
 const LS_OPERATOR_ID_KEY = "agentlink_operator_id";
 const LS_EXPIRES_AT_KEY = "agentlink_operator_expires_at";
+const LS_ORG_ID_KEY = "agentlink_operator_org_id";
+const LS_ROLE_KEY = "agentlink_operator_role";
 
 /** Refresh the token this many milliseconds before it expires. */
 const AUTO_REFRESH_BEFORE_MS = 5 * 60 * 1000; // 5 minutes
@@ -52,17 +54,19 @@ function loadStoredSession(): {
   token: string;
   operatorId: string;
   expiresAt: string;
+  orgId: string;
+  role: string;
 } | null {
   try {
     const token = localStorage.getItem(LS_TOKEN_KEY);
     const operatorId = localStorage.getItem(LS_OPERATOR_ID_KEY);
     const expiresAt = localStorage.getItem(LS_EXPIRES_AT_KEY);
     if (!token || !operatorId || !expiresAt) return null;
-    // Enforce hard expiry on restore: treat expired sessions as absent
     if (new Date(expiresAt).getTime() <= Date.now()) return null;
-    return { token, operatorId, expiresAt };
+    const orgId = localStorage.getItem(LS_ORG_ID_KEY) ?? "default";
+    const role = localStorage.getItem(LS_ROLE_KEY) ?? "owner";
+    return { token, operatorId, expiresAt, orgId, role };
   } catch {
-    // localStorage unavailable (e.g. private browsing restrictions)
     return null;
   }
 }
@@ -70,14 +74,18 @@ function loadStoredSession(): {
 function persistSession(
   token: string,
   operatorId: string,
-  expiresAt: string
+  expiresAt: string,
+  orgId: string = "default",
+  role: string = "owner",
 ): void {
   try {
     localStorage.setItem(LS_TOKEN_KEY, token);
     localStorage.setItem(LS_OPERATOR_ID_KEY, operatorId);
     localStorage.setItem(LS_EXPIRES_AT_KEY, expiresAt);
+    localStorage.setItem(LS_ORG_ID_KEY, orgId);
+    localStorage.setItem(LS_ROLE_KEY, role);
   } catch {
-    // Ignore write errors — session state still lives in React state
+    // Ignore write errors
   }
 }
 
@@ -86,6 +94,8 @@ function clearStoredSession(): void {
     localStorage.removeItem(LS_TOKEN_KEY);
     localStorage.removeItem(LS_OPERATOR_ID_KEY);
     localStorage.removeItem(LS_EXPIRES_AT_KEY);
+    localStorage.removeItem(LS_ORG_ID_KEY);
+    localStorage.removeItem(LS_ROLE_KEY);
   } catch {
     // Ignore
   }
@@ -100,6 +110,10 @@ export interface OperatorSession {
   operatorId: string | null;
   /** ISO 8601 expiry timestamp of the current token, or null if not logged in. */
   expiresAt: string | null;
+  /** The org_id the operator is currently scoped to. */
+  orgId: string | null;
+  /** The operator's RBAC role in the current org. */
+  role: string | null;
   /** True if a valid (non-expired) session token is present. */
   isLoggedIn: boolean;
   /** True while the login request is in flight. */
@@ -108,16 +122,7 @@ export interface OperatorSession {
   loginError: string | null;
   /** Exchange credentials for a session token. */
   login: (operatorId: string, apiKey: string) => Promise<void>;
-  /**
-   * Explicitly end the session.
-   * Calls POST /operator/logout (fire-and-forget) and clears local state.
-   */
   logout: () => void;
-  /**
-   * Clear the session after receiving a 401 from a protected API endpoint.
-   * Does NOT call the server (the server already rejected the token).
-   * Sets loginError so the login form can show a descriptive message.
-   */
   handleUnauthorized: () => void;
 }
 
@@ -127,6 +132,8 @@ export function useOperatorSession(): OperatorSession {
   const [token, setToken] = useState<string | null>(null);
   const [operatorId, setOperatorId] = useState<string | null>(null);
   const [expiresAt, setExpiresAt] = useState<string | null>(null);
+  const [orgId, setOrgId] = useState<string | null>(null);
+  const [role, setRole] = useState<string | null>(null);
   const [loginLoading, setLoginLoading] = useState(false);
   const [loginError, setLoginError] = useState<string | null>(null);
 
@@ -153,18 +160,20 @@ export function useOperatorSession(): OperatorSession {
       refreshTimerRef.current = setTimeout(async () => {
         try {
           const result = await operatorRefresh(currentToken);
-          persistSession(result.token, result.operator_id, result.expires_at);
+          persistSession(result.token, result.operator_id, result.expires_at, result.org_id, result.role);
           setToken(result.token);
           setOperatorId(result.operator_id);
           setExpiresAt(result.expires_at);
+          setOrgId(result.org_id);
+          setRole(result.role);
           scheduleRefresh(result.token, result.expires_at);
         } catch {
-          // Refresh failed (server unreachable, token revoked, or expired
-          // before timer fired). Clear session and let the operator re-login.
           clearStoredSession();
           setToken(null);
           setOperatorId(null);
           setExpiresAt(null);
+          setOrgId(null);
+          setRole(null);
           setLoginError("Session expired — please log in again.");
         }
       }, delay);
@@ -180,6 +189,8 @@ export function useOperatorSession(): OperatorSession {
       setToken(stored.token);
       setOperatorId(stored.operatorId);
       setExpiresAt(stored.expiresAt);
+      setOrgId(stored.orgId);
+      setRole(stored.role);
       scheduleRefresh(stored.token, stored.expiresAt);
     }
 
@@ -197,10 +208,12 @@ export function useOperatorSession(): OperatorSession {
       setLoginError(null);
       try {
         const result = await operatorLogin(id, apiKey);
-        persistSession(result.token, result.operator_id, result.expires_at);
+        persistSession(result.token, result.operator_id, result.expires_at, result.org_id, result.role);
         setToken(result.token);
         setOperatorId(result.operator_id);
         setExpiresAt(result.expires_at);
+        setOrgId(result.org_id);
+        setRole(result.role);
         scheduleRefresh(result.token, result.expires_at);
       } catch (err) {
         setLoginError(err instanceof Error ? err.message : "Login failed");
@@ -218,9 +231,9 @@ export function useOperatorSession(): OperatorSession {
     setToken(null);
     setOperatorId(null);
     setExpiresAt(null);
+    setOrgId(null);
+    setRole(null);
     setLoginError(null);
-    // Notify the server so the token is denylisted immediately (M21).
-    // Fire-and-forget: even if this fails, the local session is gone.
     if (currentToken) operatorLogout(currentToken);
   }, [token]);
 
@@ -230,6 +243,8 @@ export function useOperatorSession(): OperatorSession {
     setToken(null);
     setOperatorId(null);
     setExpiresAt(null);
+    setOrgId(null);
+    setRole(null);
     setLoginError("Session expired or revoked — please log in again.");
   }, []);
 
@@ -239,6 +254,8 @@ export function useOperatorSession(): OperatorSession {
     token,
     operatorId,
     expiresAt,
+    orgId,
+    role,
     isLoggedIn: token !== null,
     loginLoading,
     loginError,

@@ -43,12 +43,16 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth import (
+    OperatorContext,
     create_operator_token,
     extract_operator_token_claims,
     require_operator_auth,
 )
+from app.database import get_db
+from app.db.repository import OrgRepository
 from app.settings import settings
 
 router = APIRouter()
@@ -75,19 +79,27 @@ class OperatorLoginResponse(BaseModel):
     operator_id: str
     token: str
     expires_at: datetime
+    org_id: str = "default"
+    role: str = "owner"
 
 
 # ── Endpoints ─────────────────────────────────────────────────────────────────
 
 
 @router.post("/login", response_model=OperatorLoginResponse, status_code=200)
-async def operator_login(body: OperatorLoginRequest) -> OperatorLoginResponse:
+async def operator_login(
+    body: OperatorLoginRequest,
+    session: Annotated[AsyncSession, Depends(get_db)],
+) -> OperatorLoginResponse:
     """
     Exchange operator credentials for a short-lived JWT session token.
 
     The `api_key` must match the `OPERATOR_API_KEY` environment variable.
     The `operator_id` is embedded in the token so that subsequent actions
     (approve, reject, cancel, audit queries) are attributed to a named identity.
+
+    Phase 4: The token includes org_id and role from the operator's membership.
+    If no membership exists, the operator is auto-enrolled in the default org as owner.
 
     Token lifetime: controlled by `OPERATOR_TOKEN_EXPIRE_HOURS` (default: 8h).
 
@@ -100,36 +112,50 @@ async def operator_login(body: OperatorLoginRequest) -> OperatorLoginResponse:
             headers={"WWW-Authenticate": "Bearer"},
         )
 
-    token, expires_at = create_operator_token(body.operator_id)
+    # Look up org membership for this operator
+    org_repo = OrgRepository(session)
+    membership = await org_repo.get_first_membership(body.operator_id)
+
+    if membership:
+        org_id = membership.org_id
+        role = membership.role
+    else:
+        # Auto-enroll in default org as owner (backward compat for existing operators)
+        org_id = "default"
+        role = "owner"
+        await org_repo.ensure_default_org()
+        await org_repo.add_member(org_id, body.operator_id, "owner")
+
+    token, expires_at = create_operator_token(body.operator_id, org_id=org_id, role=role)
     return OperatorLoginResponse(
         operator_id=body.operator_id,
         token=token,
         expires_at=expires_at,
+        org_id=org_id,
+        role=role,
     )
 
 
 @router.post("/refresh", response_model=OperatorLoginResponse, status_code=200)
 async def operator_refresh(
-    operator_id: Annotated[str, Depends(require_operator_auth)],
+    auth: Annotated[OperatorContext, Depends(require_operator_auth)],
 ) -> OperatorLoginResponse:
     """
     Exchange a valid session token for a new one with a fresh expiry.
 
     Requires a valid (non-expired, non-revoked) operator Bearer token.
     The old token remains valid until its original expiry — clients should
-    immediately replace it with the returned token. The overlap window is
-    bounded by OPERATOR_TOKEN_EXPIRE_HOURS (default: 8h).
-
-    Intended use: the web client schedules a refresh ~5 minutes before expiry
-    so the operator never sees an unexpected 401 during an active session.
+    immediately replace it with the returned token.
 
     Returns 401 if the presented token is invalid, expired, or revoked.
     """
-    token, expires_at = create_operator_token(operator_id)
+    token, expires_at = create_operator_token(auth.operator_id, org_id=auth.org_id, role=auth.role)
     return OperatorLoginResponse(
-        operator_id=operator_id,
+        operator_id=auth.operator_id,
         token=token,
         expires_at=expires_at,
+        org_id=auth.org_id,
+        role=auth.role,
     )
 
 

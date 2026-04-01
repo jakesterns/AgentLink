@@ -37,11 +37,15 @@ class AuditEvent(BaseModel):
     # M27: constrained to known actor types.
     actor_type: Literal["node", "user", "operator", "system"]
     resource_id: str | None = None
-    # M28: constrained to currently emitted resource types.
-    # "task" — task lifecycle events (created, claimed, completed, failed, retried, cancelled, etc.)
-    # "node" — node and agent inventory events (linked, connected, disconnected, agent_exposed)
-    # None   — system events with no associated resource (reserved / legacy compatibility)
-    resource_type: Literal["task", "node"] | None = None
+    # M28/Phase 4: constrained to known resource types.
+    # "task" — task lifecycle events
+    # "node" — node/agent inventory events
+    # "org" — organization lifecycle events
+    # "membership" — membership changes
+    # "invite" — invite lifecycle events
+    # "trust_link" — trust link events
+    # None — system events with no associated resource
+    resource_type: Literal["task", "node", "org", "membership", "invite", "trust_link"] | None = None
     # M27: constrained to known outcome values; mirrors TypeScript union.
     outcome: Literal["success", "denied", "error"]
     description: str | None = None

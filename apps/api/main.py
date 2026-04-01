@@ -39,7 +39,7 @@ from pathlib import Path
 
 from app.connection_manager import ConnectionManager
 from app.database import AsyncSessionLocal, Base, engine
-from app.routers import artifacts, audit, health, nodes, agents, operator, tasks, ws
+from app.routers import artifacts, audit, health, nodes, agents, operator, orgs, tasks, ws
 from app.settings import settings
 from app.tasks.stale_detector import run_stale_detector
 from app.tasks.artifact_cleanup import run_artifact_cleanup
@@ -170,3 +170,4 @@ app.include_router(tasks.router, prefix="/tasks", tags=["Tasks"])
 app.include_router(artifacts.router, prefix="/artifacts", tags=["Artifacts"])  # M13
 app.include_router(audit.router, prefix="/audit", tags=["Audit"])
 app.include_router(operator.router, prefix="/operator", tags=["Operator"])
+app.include_router(orgs.router, prefix="/orgs", tags=["Organizations"])

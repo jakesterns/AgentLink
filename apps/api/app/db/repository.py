@@ -29,12 +29,16 @@ import json
 from sqlalchemy import and_, case, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models.enums import NodeStatus, AgentStatus, PrivacyClass, RuntimeType, ArtifactType, AuditAction, TaskStatus
+from app.models.enums import NodeStatus, AgentStatus, PrivacyClass, RuntimeType, ArtifactType, AuditAction, TaskStatus, InviteStatus
 from app.models.node import AdapterStatusSummary, Capability, CapabilitySummary, Node, NodeActivityRecentTask
 from app.models.agent import Agent, AgentCard
 from app.models.audit import AuditEvent, AuditEventPage
 from app.models.task import Artifact, ArtifactRef, PolicyDecision, Task, TaskError, TaskPage, TaskPayload
-from app.db.models import AgentRecord, ArtifactRecord, AuditEventRecord, NodeRecord, TaskRecord
+from app.models.org import Organization, OrgMembership, OrgInvite, TrustLink
+from app.db.models import (
+    AgentRecord, ArtifactRecord, AuditEventRecord, NodeRecord, TaskRecord,
+    OrganizationRecord, OrgMembershipRecord, OrgInviteRecord, TrustLinkRecord,
+)
 from app.services.artifact_store import ArtifactStore, INLINE, FILE, EXPIRED
 from app.settings import settings
 
@@ -251,11 +255,14 @@ class NodeRepository:
         record = await self._session.get(NodeRecord, node_id)
         return record is not None
 
-    async def list_all(self) -> list[Node]:
-        """Return all enrolled nodes ordered by creation time."""
-        result = await self._session.execute(
-            select(NodeRecord).order_by(NodeRecord.created_at)
-        )
+    async def list_all(self, org_id: str | None = None) -> list[Node]:
+        """Return enrolled nodes ordered by creation time. Optionally filter by org."""
+        stmt = select(NodeRecord).order_by(NodeRecord.created_at)
+        if org_id is not None:
+            stmt = stmt.where(
+                or_(NodeRecord.org_id == org_id, NodeRecord.org_id.is_(None))
+            )
+        result = await self._session.execute(stmt)
         return [_record_to_node(r) for r in result.scalars().all()]
 
     async def mark_stale_offline(self, cutoff: datetime) -> int:
@@ -472,6 +479,7 @@ def _record_to_task(r: TaskRecord) -> Task:
 
     return Task(
         task_id=r.task_id,
+        org_id=r.org_id,
         task_type=r.task_type,
         requester_node_id=r.requester_node_id,
         requester_user_id=r.requester_user_id,
@@ -623,6 +631,7 @@ class TaskRepository:
         failure_class: str | None,
         requester_user_id: str | None,
         requester_node_id: str | None = None,
+        org_id: str | None = None,
     ):
         """
         Apply shared WHERE predicates to a task SELECT or COUNT statement (M31/M44).
@@ -631,19 +640,13 @@ class TaskRepository:
         None-valued parameters are skipped — omitting a filter returns all rows
         for that dimension without changing the meaning of the other filters.
 
-        Called by both count_tasks() and list_tasks_page() with identical
-        arguments so the COUNT and SELECT queries see the same predicate set,
-        keeping the TaskPage.total field accurate.
-
-        Filter mapping:
-          node_id           → target_node_id column (legacy alias resolved by router)
-          status            → TaskStatus enum value string
-          task_type         → task_type string (exact match, case-sensitive)
-          retry_origin      → "automatic" | "manual" | None
-          failure_class     → "transient" | "terminal" | None
-          requester_user_id → requester_user_id string
-          requester_node_id → requester_node_id string
+        Phase 4: org_id filter scopes tasks to the authenticated operator's org.
+        Tasks with null org_id are included for backward compatibility.
         """
+        if org_id:
+            stmt = stmt.where(
+                or_(TaskRecord.org_id == org_id, TaskRecord.org_id.is_(None))
+            )
         if node_id:
             stmt = stmt.where(TaskRecord.target_node_id == node_id)
         if status:
@@ -669,20 +672,16 @@ class TaskRepository:
         failure_class: str | None = None,
         requester_user_id: str | None = None,
         requester_node_id: str | None = None,
+        org_id: str | None = None,
     ) -> int:
         """
         Return the total number of tasks matching the given filters (M31/M44).
-
-        Issues a single COUNT(*) query with the same predicate set as
-        list_tasks_page() — called first within list_tasks_page() to populate
-        TaskPage.total before the SELECT page query runs.  The total reflects
-        the filtered universe, not just the current page size, so the web UI
-        can compute correct page counts and "Showing X of Y total" text.
+        Phase 4: org_id scopes to the operator's organization.
         """
         stmt = select(func.count()).select_from(TaskRecord)
         stmt = self._apply_task_filters(
             stmt, node_id, status, task_type, retry_origin, failure_class,
-            requester_user_id, requester_node_id,
+            requester_user_id, requester_node_id, org_id=org_id,
         )
         result = await self._session.execute(stmt)
         return result.scalar() or 0
@@ -698,6 +697,7 @@ class TaskRepository:
         requester_node_id: str | None = None,
         limit: int = 50,
         offset: int = 0,
+        org_id: str | None = None,
     ) -> TaskPage:
         """
         Return a TaskPage: one page of tasks plus the total filtered count (M31/M44).
@@ -729,6 +729,7 @@ class TaskRepository:
             failure_class=failure_class,
             requester_user_id=requester_user_id,
             requester_node_id=requester_node_id,
+            org_id=org_id,
         )
         stmt = (
             select(TaskRecord)
@@ -738,7 +739,7 @@ class TaskRepository:
         )
         stmt = self._apply_task_filters(
             stmt, node_id, status, task_type, retry_origin, failure_class,
-            requester_user_id, requester_node_id,
+            requester_user_id, requester_node_id, org_id=org_id,
         )
         result = await self._session.execute(stmt)
         tasks = [_record_to_task(r) for r in result.scalars().all()]
@@ -973,16 +974,21 @@ class TaskRepository:
         await self._session.refresh(record)
         return _record_to_task(record)
 
-    async def list_pending_approval(self) -> list[Task]:
+    async def list_pending_approval(self, org_id: str | None = None) -> list[Task]:
         """
         Return all tasks in pending_approval status, ordered by priority then age.
-        Used by the approval queue UI and admin endpoints.
+        Phase 4: optionally scoped by org_id.
         """
-        result = await self._session.execute(
+        stmt = (
             select(TaskRecord)
             .where(TaskRecord.status == TaskStatus.pending_approval.value)
             .order_by(TaskRecord.priority.desc(), TaskRecord.created_at)
         )
+        if org_id:
+            stmt = stmt.where(
+                or_(TaskRecord.org_id == org_id, TaskRecord.org_id.is_(None))
+            )
+        result = await self._session.execute(stmt)
         return [_record_to_task(r) for r in result.scalars().all()]
 
     async def approve(self, task_id: str) -> Task | None:
@@ -1346,26 +1352,16 @@ class AuditRepository:
         resource_type: str | None,
         from_dt: datetime | None,
         to_dt: datetime | None,
+        org_id: str | None = None,
     ):
         """
         Apply shared WHERE predicates to an audit SELECT or COUNT statement (M30).
-
-        All active filters are AND-composed exact-match conditions except for
-        the time range (from_dt / to_dt use >= and <=).  None-valued parameters
-        are skipped, narrowing the result only on the active dimensions.
-
-        Called by both count_events() and list_events_page() with identical
-        arguments to keep AuditEventPage.total aligned with the page rows.
-
-        Filter mapping:
-          resource_id   → resource_id string (task_id, node_id, agent_id, etc.)
-          actor_id      → actor_id string (operator session user, node_id, etc.)
-          action        → AuditAction enum value string
-          actor_type    → "node" | "operator" | "user" | "system"
-          resource_type → "task" | "node" | "agent" (M28 validation)
-          from_dt       → occurred_at >= from_dt (inclusive lower bound)
-          to_dt         → occurred_at <= to_dt   (inclusive upper bound)
+        Phase 4: org_id scopes events to the operator's org (null org_id included for compat).
         """
+        if org_id:
+            stmt = stmt.where(
+                or_(AuditEventRecord.org_id == org_id, AuditEventRecord.org_id.is_(None))
+            )
         if resource_id:
             stmt = stmt.where(AuditEventRecord.resource_id == resource_id)
         if actor_id:
@@ -1391,6 +1387,7 @@ class AuditRepository:
         resource_type: str | None = None,
         from_dt: datetime | None = None,
         to_dt: datetime | None = None,
+        org_id: str | None = None,
     ) -> int:
         """
         Return the total number of audit events matching the given filters.
@@ -1401,7 +1398,7 @@ class AuditRepository:
         """
         stmt = select(func.count()).select_from(AuditEventRecord)
         stmt = self._apply_audit_filters(
-            stmt, resource_id, actor_id, action, actor_type, resource_type, from_dt, to_dt
+            stmt, resource_id, actor_id, action, actor_type, resource_type, from_dt, to_dt, org_id=org_id
         )
         result = await self._session.execute(stmt)
         return result.scalar_one()
@@ -1418,6 +1415,7 @@ class AuditRepository:
         limit: int = 50,
         offset: int = 0,
         cursor: str | None = None,
+        org_id: str | None = None,
     ) -> AuditEventPage:
         """
         Return an AuditEventPage: one page of events plus the total filtered count (M30/M78).
@@ -1472,6 +1470,7 @@ class AuditRepository:
             resource_type=resource_type,
             from_dt=from_dt,
             to_dt=to_dt,
+            org_id=org_id,
         )
 
         if cursor is not None:
@@ -1499,7 +1498,7 @@ class AuditRepository:
                 .limit(limit + 1)
             )
             stmt = self._apply_audit_filters(
-                stmt, resource_id, actor_id, action, actor_type, resource_type, from_dt, to_dt
+                stmt, resource_id, actor_id, action, actor_type, resource_type, from_dt, to_dt, org_id=org_id
             )
             result = await self._session.execute(stmt)
             rows = result.scalars().all()
@@ -1706,3 +1705,313 @@ class ArtifactRepository:
             await self._session.commit()
 
         return len(records)
+
+
+# ── Organization repository ─────────────────────────────────────────────────
+
+
+class OrgRepository:
+    """Database operations for organizations, memberships, invites, and trust links."""
+
+    def __init__(self, session: AsyncSession) -> None:
+        self._session = session
+
+    # ── Organizations ────────────────────────────────────────────────────────
+
+    async def ensure_default_org(self) -> Organization:
+        """Create the default organization if it doesn't exist. Returns it."""
+        result = await self._session.execute(
+            select(OrganizationRecord).where(OrganizationRecord.org_id == "default")
+        )
+        record = result.scalar_one_or_none()
+        if record:
+            return self._record_to_org(record)
+
+        now = datetime.now(timezone.utc)
+        record = OrganizationRecord(
+            org_id="default",
+            name="Default Workspace",
+            slug="default",
+            description="Default organization created on first login.",
+            created_at=now,
+            updated_at=now,
+        )
+        self._session.add(record)
+        await self._session.commit()
+        await self._session.refresh(record)
+        return self._record_to_org(record)
+
+    async def create_org(self, org_id: str, name: str, slug: str, description: str | None = None) -> Organization:
+        now = datetime.now(timezone.utc)
+        record = OrganizationRecord(
+            org_id=org_id,
+            name=name,
+            slug=slug,
+            description=description,
+            created_at=now,
+            updated_at=now,
+        )
+        self._session.add(record)
+        await self._session.commit()
+        await self._session.refresh(record)
+        return self._record_to_org(record)
+
+    async def get_org(self, org_id: str) -> Organization | None:
+        result = await self._session.execute(
+            select(OrganizationRecord).where(OrganizationRecord.org_id == org_id)
+        )
+        record = result.scalar_one_or_none()
+        return self._record_to_org(record) if record else None
+
+    async def list_orgs(self) -> list[Organization]:
+        result = await self._session.execute(
+            select(OrganizationRecord).order_by(OrganizationRecord.created_at)
+        )
+        return [self._record_to_org(r) for r in result.scalars().all()]
+
+    # ── Memberships ──────────────────────────────────────────────────────────
+
+    async def add_member(self, org_id: str, operator_id: str, role: str = "operator") -> OrgMembership:
+        import uuid
+        now = datetime.now(timezone.utc)
+        record = OrgMembershipRecord(
+            membership_id=uuid.uuid4().hex[:16],
+            org_id=org_id,
+            operator_id=operator_id,
+            role=role,
+            created_at=now,
+            updated_at=now,
+        )
+        self._session.add(record)
+        await self._session.commit()
+        await self._session.refresh(record)
+        return self._record_to_membership(record)
+
+    async def get_membership(self, org_id: str, operator_id: str) -> OrgMembership | None:
+        result = await self._session.execute(
+            select(OrgMembershipRecord).where(
+                OrgMembershipRecord.org_id == org_id,
+                OrgMembershipRecord.operator_id == operator_id,
+            )
+        )
+        record = result.scalar_one_or_none()
+        return self._record_to_membership(record) if record else None
+
+    async def get_first_membership(self, operator_id: str) -> OrgMembership | None:
+        """Get the first org membership for an operator (for login default org)."""
+        result = await self._session.execute(
+            select(OrgMembershipRecord)
+            .where(OrgMembershipRecord.operator_id == operator_id)
+            .order_by(OrgMembershipRecord.created_at)
+            .limit(1)
+        )
+        record = result.scalar_one_or_none()
+        return self._record_to_membership(record) if record else None
+
+    async def list_members(self, org_id: str) -> list[OrgMembership]:
+        result = await self._session.execute(
+            select(OrgMembershipRecord)
+            .where(OrgMembershipRecord.org_id == org_id)
+            .order_by(OrgMembershipRecord.created_at)
+        )
+        return [self._record_to_membership(r) for r in result.scalars().all()]
+
+    async def update_member_role(self, org_id: str, operator_id: str, new_role: str) -> OrgMembership | None:
+        result = await self._session.execute(
+            select(OrgMembershipRecord).where(
+                OrgMembershipRecord.org_id == org_id,
+                OrgMembershipRecord.operator_id == operator_id,
+            )
+        )
+        record = result.scalar_one_or_none()
+        if not record:
+            return None
+        record.role = new_role
+        record.updated_at = datetime.now(timezone.utc)
+        await self._session.commit()
+        await self._session.refresh(record)
+        return self._record_to_membership(record)
+
+    async def remove_member(self, org_id: str, operator_id: str) -> bool:
+        result = await self._session.execute(
+            select(OrgMembershipRecord).where(
+                OrgMembershipRecord.org_id == org_id,
+                OrgMembershipRecord.operator_id == operator_id,
+            )
+        )
+        record = result.scalar_one_or_none()
+        if not record:
+            return False
+        await self._session.delete(record)
+        await self._session.commit()
+        return True
+
+    # ── Invites ──────────────────────────────────────────────────────────────
+
+    async def create_invite(
+        self, invite_id: str, org_id: str, invited_by: str, invite_token: str,
+        role: str, expires_at: datetime,
+    ) -> OrgInvite:
+        now = datetime.now(timezone.utc)
+        record = OrgInviteRecord(
+            invite_id=invite_id,
+            org_id=org_id,
+            invited_by=invited_by,
+            invite_token=invite_token,
+            role=role,
+            status=InviteStatus.pending.value,
+            expires_at=expires_at,
+            created_at=now,
+            updated_at=now,
+        )
+        self._session.add(record)
+        await self._session.commit()
+        await self._session.refresh(record)
+        return self._record_to_invite(record)
+
+    async def get_invite_by_token(self, invite_token: str) -> OrgInvite | None:
+        result = await self._session.execute(
+            select(OrgInviteRecord).where(OrgInviteRecord.invite_token == invite_token)
+        )
+        record = result.scalar_one_or_none()
+        return self._record_to_invite(record) if record else None
+
+    async def accept_invite(self, invite_token: str, operator_id: str) -> OrgInvite | None:
+        result = await self._session.execute(
+            select(OrgInviteRecord).where(OrgInviteRecord.invite_token == invite_token)
+        )
+        record = result.scalar_one_or_none()
+        if not record:
+            return None
+        record.status = InviteStatus.accepted.value
+        record.accepted_by = operator_id
+        record.updated_at = datetime.now(timezone.utc)
+        await self._session.commit()
+        await self._session.refresh(record)
+        return self._record_to_invite(record)
+
+    async def revoke_invite(self, invite_id: str) -> OrgInvite | None:
+        result = await self._session.execute(
+            select(OrgInviteRecord).where(OrgInviteRecord.invite_id == invite_id)
+        )
+        record = result.scalar_one_or_none()
+        if not record:
+            return None
+        record.status = InviteStatus.revoked.value
+        record.updated_at = datetime.now(timezone.utc)
+        await self._session.commit()
+        await self._session.refresh(record)
+        return self._record_to_invite(record)
+
+    async def list_invites(self, org_id: str) -> list[OrgInvite]:
+        result = await self._session.execute(
+            select(OrgInviteRecord)
+            .where(OrgInviteRecord.org_id == org_id)
+            .order_by(OrgInviteRecord.created_at.desc())
+        )
+        return [self._record_to_invite(r) for r in result.scalars().all()]
+
+    # ── Trust Links ──────────────────────────────────────────────────────────
+
+    async def has_active_trust_link(self, org_id: str, node_a_id: str, node_b_id: str) -> bool:
+        """Check if an active trust link already exists between the two nodes in this org."""
+        result = await self._session.execute(
+            select(TrustLinkRecord).where(
+                TrustLinkRecord.org_id == org_id,
+                TrustLinkRecord.node_a_id == node_a_id,
+                TrustLinkRecord.node_b_id == node_b_id,
+                TrustLinkRecord.status == "active",
+            )
+        )
+        return result.scalar_one_or_none() is not None
+
+    async def create_trust_link(
+        self, link_id: str, org_id: str, node_a_id: str, node_b_id: str, created_by: str,
+    ) -> TrustLink:
+        now = datetime.now(timezone.utc)
+        record = TrustLinkRecord(
+            link_id=link_id,
+            org_id=org_id,
+            node_a_id=node_a_id,
+            node_b_id=node_b_id,
+            status="active",
+            created_by=created_by,
+            created_at=now,
+            updated_at=now,
+        )
+        self._session.add(record)
+        await self._session.commit()
+        await self._session.refresh(record)
+        return self._record_to_trust_link(record)
+
+    async def list_trust_links(self, org_id: str) -> list[TrustLink]:
+        result = await self._session.execute(
+            select(TrustLinkRecord)
+            .where(TrustLinkRecord.org_id == org_id)
+            .order_by(TrustLinkRecord.created_at.desc())
+        )
+        return [self._record_to_trust_link(r) for r in result.scalars().all()]
+
+    async def revoke_trust_link(self, link_id: str) -> TrustLink | None:
+        result = await self._session.execute(
+            select(TrustLinkRecord).where(TrustLinkRecord.link_id == link_id)
+        )
+        record = result.scalar_one_or_none()
+        if not record:
+            return None
+        record.status = "revoked"
+        record.updated_at = datetime.now(timezone.utc)
+        await self._session.commit()
+        await self._session.refresh(record)
+        return self._record_to_trust_link(record)
+
+    # ── Conversion helpers ───────────────────────────────────────────────────
+
+    @staticmethod
+    def _record_to_org(r: OrganizationRecord) -> Organization:
+        return Organization(
+            org_id=r.org_id,
+            name=r.name,
+            slug=r.slug,
+            description=r.description,
+            created_at=r.created_at,
+            updated_at=r.updated_at,
+        )
+
+    @staticmethod
+    def _record_to_membership(r: OrgMembershipRecord) -> OrgMembership:
+        return OrgMembership(
+            membership_id=r.membership_id,
+            org_id=r.org_id,
+            operator_id=r.operator_id,
+            role=r.role,
+            created_at=r.created_at,
+            updated_at=r.updated_at,
+        )
+
+    @staticmethod
+    def _record_to_invite(r: OrgInviteRecord) -> OrgInvite:
+        return OrgInvite(
+            invite_id=r.invite_id,
+            org_id=r.org_id,
+            invited_by=r.invited_by,
+            role=r.role,
+            status=r.status,
+            expires_at=r.expires_at,
+            accepted_by=r.accepted_by,
+            created_at=r.created_at,
+            updated_at=r.updated_at,
+        )
+
+    @staticmethod
+    def _record_to_trust_link(r: TrustLinkRecord) -> TrustLink:
+        return TrustLink(
+            link_id=r.link_id,
+            org_id=r.org_id,
+            node_a_id=r.node_a_id,
+            node_b_id=r.node_b_id,
+            status=r.status,
+            created_by=r.created_by,
+            created_at=r.created_at,
+            updated_at=r.updated_at,
+        )

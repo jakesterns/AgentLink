@@ -35,7 +35,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.auth import require_node_auth, require_operator_auth
+from app.auth import OperatorContext, optional_operator_auth, require_auth_or_demo, require_node_auth, require_operator_auth
 from app.database import get_db
 from app.db.repository import AgentRepository, AuditRepository, NodeRepository, TaskRepository
 from app.models.agent import AgentCard, CapabilityPublishAck, CapabilityPublishRequest
@@ -338,13 +338,15 @@ async def publish_capabilities(
 @router.get("", response_model=NodeListResponse)
 async def list_nodes(
     repo: Annotated[NodeRepository, Depends(get_node_repo)],
+    auth_operator: Annotated[OperatorContext | None, Depends(require_auth_or_demo)] = None,
 ) -> NodeListResponse:
     """
-    List all enrolled nodes, ordered by creation time.
-
-    TODO (Phase 4): Require auth. Filter by visibility policy.
+    List enrolled nodes, ordered by creation time.
+    Requires auth unless REQUIRE_AUTH_FOR_READS=false (demo mode).
+    When authenticated, results are scoped to the operator's org.
     """
-    nodes = await repo.list_all()
+    org_id = auth_operator.org_id if auth_operator else None
+    nodes = await repo.list_all(org_id=org_id)
     return NodeListResponse(nodes=nodes, total=len(nodes))
 
 
@@ -361,7 +363,7 @@ class NodeConnectionsResponse(BaseModel):
 @router.get("/connections", response_model=NodeConnectionsResponse)
 async def list_connected_nodes(
     request: Request,
-    auth_operator: Annotated[str, Depends(require_operator_auth)],
+    auth_operator: Annotated[OperatorContext, Depends(require_operator_auth)],
 ) -> NodeConnectionsResponse:
     """
     Return the list of node IDs currently connected via WebSocket.
@@ -381,18 +383,17 @@ async def list_connected_nodes(
 async def get_node(
     node_id: str,
     repo: Annotated[NodeRepository, Depends(get_node_repo)],
+    auth: Annotated[OperatorContext | None, Depends(require_auth_or_demo)] = None,
 ) -> Node:
-    """
-    Get a specific enrolled node by ID.
-
-    TODO (Phase 4): Require auth. Enforce visibility policy.
-    """
+    """Get a specific enrolled node by ID. Requires auth unless demo mode."""
     node = await repo.get(node_id)
     if node is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Node {node_id!r} not found",
         )
+    if auth and node.org_id and node.org_id != auth.org_id:
+        raise HTTPException(status_code=404, detail=f"Node {node_id!r} not found")
     return node
 
 
@@ -400,20 +401,17 @@ async def get_node(
 async def get_node_capabilities(
     node_id: str,
     repo: Annotated[NodeRepository, Depends(get_node_repo)],
+    auth: Annotated[OperatorContext | None, Depends(require_auth_or_demo)] = None,
 ) -> CapabilitySummary:
-    """
-    Return a node's current capability summary.
-
-    Updated whenever the node posts to POST /nodes/{id}/capabilities.
-
-    TODO (Phase 4): Require auth. Enforce visibility policy.
-    """
+    """Return a node's current capability summary. Requires auth unless demo mode."""
     node = await repo.get(node_id)
     if node is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Node {node_id!r} not found",
         )
+    if auth and node.org_id and node.org_id != auth.org_id:
+        raise HTTPException(status_code=404, detail=f"Node {node_id!r} not found")
     return node.capabilities
 
 
@@ -422,6 +420,7 @@ async def list_node_agents(
     node_id: str,
     node_repo: Annotated[NodeRepository, Depends(get_node_repo)],
     agent_repo: Annotated[AgentRepository, Depends(get_agent_repo)],
+    auth: Annotated[OperatorContext | None, Depends(require_auth_or_demo)] = None,
 ) -> list[AgentCard]:
     """
     List all agents discovered on a specific node.

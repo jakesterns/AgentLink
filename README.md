@@ -8,12 +8,22 @@ AgentLink is a platform for linking AI agent ecosystems across devices and runti
 
 ## Current status
 
-**Pre-release MVP. Not yet stable for production use.**
+**Multi-user MVP. Open-source release candidate.**
 
-- The core server, web UI, node runtime, and protocol types are implemented and tested.
-- CI and the release gate pass end-to-end.
-- Some architecture documentation describes the target direction, not just the implemented state.
-- The public stable release is not yet cut. Expect breaking changes.
+What works today:
+
+- Multi-user organizations with RBAC (owner/admin/operator/viewer)
+- Invite-based onboarding with short-lived tokens
+- Trust link foundation for peer-to-peer node relationships
+- Node enrollment, heartbeat, and capability discovery
+- Task creation, routing, policy evaluation, and approval gating
+- Artifact storage (inline and file-backed) with retention policies
+- Immutable audit trail with keyset pagination
+- Operator dashboard with real-time node activity and task lifecycle views
+- Retry semantics with exponential backoff (automatic and manual)
+- WebSocket dispatch channel for live task notifications
+
+The public stable release is not yet cut. Expect breaking changes.
 
 ---
 
@@ -47,13 +57,15 @@ The initial focus is **trusted-circle collaboration**: two or more users securel
 | `scripts/release-gate.js` | Full-stack validation script (single source of CI truth) |
 | `.github/workflows/ci.yml` | CI pipeline |
 
-**Not yet present (planned):**
+**Planned (not yet present):**
 
 - `packages/sdk-js/` and `packages/sdk-python/` — public SDKs
 - `adapters/generic-websocket/` — WebSocket adapter
 - `apps/desktop/` — optional desktop shell
 - `services/relay/` — relay service for NAT traversal
-- Multi-org and team management features
+- Cross-peer task routing and federation
+- Per-node capability-aware routing
+- Production deployment guides
 
 ---
 
@@ -153,27 +165,57 @@ Full type definitions live in `packages/protocol/src/`.
 
 ## Getting started
 
-**Prerequisites:** Node >= 20, pnpm >= 9, Python >= 3.11.
+**Prerequisites:** Node >= 20, pnpm >= 9, Python >= 3.11, Docker (for PostgreSQL).
+
+### Quick start
 
 ```bash
-# Clone and install JS/TS dependencies
+# 1. Clone and install
 git clone https://github.com/jakesterns/AgentLink.git
 cd agentlink
 pnpm install
-
-# Install Python API dependencies
 pip install -r apps/api/requirements.txt
+
+# 2. Start PostgreSQL (or use an existing instance)
+docker compose -f docker-compose.dev.yml up -d postgres
+
+# 3. Apply database migrations
+cd apps/api && alembic upgrade head
+
+# 4. Seed demo data (nodes, agents, tasks, audit events)
+python scripts/seed_demo.py
+
+# 5. Start the API server
+uvicorn main:app --reload --host 0.0.0.0 --port 8000 &
+
+# 6. Start the web dashboard (from repo root)
+cd ../.. && pnpm --filter @agentlink/web dev
 ```
 
-**Build:**
+Open <http://localhost:3000> to see the dashboard with seeded demo data.
+
+### Demo credentials
+
+| Field        | Value                                    |
+| ------------ | ---------------------------------------- |
+| Operator ID  | `demo`                                   |
+| API Key      | `dev-operator-key-change-in-production`  |
+
+Log in at `/operator/login` to access approvals, audit log, and org management.
+
+### Demo walkthrough
+
+1. **Dashboard** — See enrolled nodes, active tasks, and pending approvals
+2. **Nodes** — View node status (online/offline), capabilities, and queue health
+3. **Submit Task** — Create a task at `/tasks/new` with type `research` and any instruction
+4. **Approvals** — Approve or reject tasks requiring human approval
+5. **Audit Log** — View the full audit trail of system actions
+6. **Task Detail** — Click any task to see its lifecycle, artifacts, and routing decisions
+
+### Build and typecheck
 
 ```bash
 pnpm run build
-```
-
-**Typecheck:**
-
-```bash
 pnpm run typecheck
 ```
 
@@ -233,19 +275,33 @@ See [SECURITY.md](SECURITY.md) for the vulnerability reporting process.
 
 ---
 
+## Multi-user and organizations
+
+AgentLink supports multiple operators working in shared workspaces:
+
+- **Organizations** — shared scoping for all resources (nodes, tasks, artifacts, audit events)
+- **RBAC roles** — owner, admin, operator, viewer with hierarchical permissions
+- **Invite flow** — admin creates a short-lived invite token; recipient accepts to join the org
+- **Trust links** — directional peer trust between nodes (foundation for cross-node routing)
+
+See [docs/auth/rbac.md](docs/auth/rbac.md) and [docs/auth/organizations.md](docs/auth/organizations.md) for details.
+
 ## Roadmap
 
 Post-MVP directions include:
 
+- Cross-peer task routing via trust links
+- Full trust-link federation between orgs
 - Public JS and Python SDKs (`packages/sdk-js/`, `packages/sdk-python/`)
 - Additional adapters (LangGraph, MCP, WebSocket)
 - Smarter routing (cost-aware, latency-aware, privacy-aware dispatch)
-- Team and organization features
+- Richer org management UI (org switcher, member management dashboard)
+- Per-node capability-aware routing
 - Desktop shell (`apps/desktop/`)
 - Relay service for NAT traversal
-- Adapter conformance test suite
+- Production deployment guides
 
-Nothing above exists yet. Major additions should be proposed via a GitHub Discussion or issue before implementation.
+Major additions should be proposed via a GitHub Discussion or issue before implementation.
 
 ---
 

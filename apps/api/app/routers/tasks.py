@@ -65,7 +65,7 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.auth import require_node_auth, require_operator_auth
+from app.auth import OperatorContext, optional_operator_auth, require_auth_or_demo, require_node_auth, require_operator_auth
 from app.database import get_db
 from app.db.repository import AgentRepository, ArtifactRepository, AuditRepository, TaskRepository
 from app.models.enums import AuditAction, PolicyEffect, TaskStatus
@@ -86,6 +86,15 @@ from app.services.router import route_task
 from app.services.transitions import can_transition
 
 router = APIRouter()
+
+
+# ── Org-check helpers ────────────────────────────────────────────────────────
+
+
+def _check_task_org(task: Task, auth: OperatorContext) -> None:
+    """Raise 404 if the task belongs to a different org than the operator."""
+    if task.org_id and task.org_id != auth.org_id:
+        raise HTTPException(status_code=404, detail=f"Task {task.task_id!r} not found")
 
 
 # ── Dependency helpers ────────────────────────────────────────────────────────
@@ -277,7 +286,6 @@ async def list_tasks(
     node_id: str | None = None,
     target_node_id: str | None = None,
     task_status: TaskStatus | None = None,
-    # M31: additional high-value filters
     task_type: str | None = None,
     retry_origin: Literal["automatic", "manual"] | None = None,
     failure_class: Literal["transient", "terminal"] | None = None,
@@ -286,29 +294,15 @@ async def list_tasks(
     limit: int = 50,
     offset: int = 0,
     task_repo: Annotated[TaskRepository, Depends(get_task_repo)] = ...,
+    auth_operator: Annotated[OperatorContext | None, Depends(require_auth_or_demo)] = None,
 ) -> TaskPage:
     """
-    List tasks with optional server-side filters and pagination.
-
-    Results are newest-first. Response is a TaskPage envelope:
-      { tasks: [...], total: N, limit: N, offset: N }
-
-    Filters (M31/M44):
-      target_node_id   — node_id of the assigned target node (M44; node_id is a legacy alias)
-      node_id          — legacy alias for target_node_id (target_node_id takes precedence)
-      task_status      — TaskStatus enum value (e.g. pending, executing, failed)
-      task_type        — task_type string (e.g. "research", "code_generation")
-      retry_origin     — "automatic" | "manual" — current requeue provenance
-      failure_class    — "transient" | "terminal" — most recent failure class
-      requester_user_id — user_id of the task requester
-      requester_node_id — node_id of the requesting node (M44)
-
-    Pagination:
-      limit  — max rows per page (default 50, capped at 200)
-      offset — rows to skip (default 0); advance by limit per page
+    List tasks with server-side filters and pagination.
+    Requires auth (401) unless REQUIRE_AUTH_FOR_READS=false (demo mode).
+    When authenticated, results are scoped to the operator's org.
     """
-    # target_node_id takes precedence over the legacy node_id alias.
     effective_node_id = target_node_id or node_id
+    org_id = auth_operator.org_id if auth_operator else None
     return await task_repo.list_tasks_page(
         node_id=effective_node_id,
         status=task_status,
@@ -319,6 +313,7 @@ async def list_tasks(
         requester_node_id=requester_node_id,
         limit=min(limit, 200),
         offset=offset,
+        org_id=org_id,
     )
 
 
@@ -329,7 +324,7 @@ async def list_tasks(
 
 @router.get("/pending-approval", response_model=list[Task])
 async def list_pending_approval_tasks(
-    auth_operator: Annotated[str, Depends(require_operator_auth)],
+    auth_operator: Annotated[OperatorContext, Depends(require_operator_auth)],
     task_repo: Annotated[TaskRepository, Depends(get_task_repo)],
 ) -> list[Task]:
     """
@@ -340,7 +335,7 @@ async def list_pending_approval_tasks(
 
     Requires operator session JWT (POST /operator/login).
     """
-    return await task_repo.list_pending_approval()
+    return await task_repo.list_pending_approval(org_id=auth_operator.org_id)
 
 
 # ── Get task ──────────────────────────────────────────────────────────────────
@@ -350,10 +345,14 @@ async def list_pending_approval_tasks(
 async def get_task(
     task_id: str,
     task_repo: Annotated[TaskRepository, Depends(get_task_repo)],
+    auth: Annotated[OperatorContext | None, Depends(require_auth_or_demo)] = None,
 ) -> Task:
-    """Get a task by ID, including current status and artifact refs."""
+    """Get a task by ID. Requires auth unless demo mode. Org-scoped when authenticated."""
     task = await task_repo.get(task_id)
     if task is None:
+        raise HTTPException(status_code=404, detail=f"Task {task_id!r} not found")
+    # Org scoping: if authenticated, verify the task belongs to the operator's org
+    if auth and task.org_id and task.org_id != auth.org_id:
         raise HTTPException(status_code=404, detail=f"Task {task_id!r} not found")
     return task
 
@@ -366,18 +365,16 @@ async def get_task_artifacts(
     task_id: str,
     task_repo: Annotated[TaskRepository, Depends(get_task_repo)],
     artifact_repo: Annotated[ArtifactRepository, Depends(get_artifact_repo)],
+    auth: Annotated[OperatorContext | None, Depends(require_auth_or_demo)] = None,
 ) -> list[Artifact]:
     """
     Return full Artifact objects for a completed task (M13).
-
-    The main GET /tasks/{id} endpoint returns ArtifactRef (no payload).
-    This endpoint returns full Artifact objects:
-      - Inline artifacts: payload field is populated.
-      - File-backed artifacts: payload is null; uri points to
-        GET /artifacts/{artifact_id}/payload for on-demand retrieval.
+    Requires auth unless demo mode. Org-scoped through the parent task.
     """
     task = await task_repo.get(task_id)
     if task is None:
+        raise HTTPException(status_code=404, detail=f"Task {task_id!r} not found")
+    if auth and task.org_id and task.org_id != auth.org_id:
         raise HTTPException(status_code=404, detail=f"Task {task_id!r} not found")
     return await task_repo.get_artifacts(task_id)
 
@@ -390,7 +387,7 @@ async def approve_task(
     task_id: str,
     http_request: Request,
     body: TaskApprovalRequest,
-    auth_operator: Annotated[str, Depends(require_operator_auth)],
+    auth_operator: Annotated[OperatorContext, Depends(require_operator_auth)],
     task_repo: Annotated[TaskRepository, Depends(get_task_repo)],
     audit_repo: Annotated[AuditRepository, Depends(get_audit_repo)],
 ) -> TaskApprovalAck:
@@ -405,6 +402,7 @@ async def approve_task(
     task = await task_repo.get(task_id)
     if task is None:
         raise HTTPException(status_code=404, detail=f"Task {task_id!r} not found")
+    _check_task_org(task, auth_operator)
 
     if not can_transition(task.status, TaskStatus.pending):
         raise HTTPException(
@@ -433,7 +431,7 @@ async def approve_task(
     await audit_svc.emit(
         audit_repo,
         action=AuditAction.approval_granted,
-        actor_id=auth_operator,
+        actor_id=auth_operator.operator_id,
         actor_type="operator",
         resource_id=task_id,
         resource_type="task",
@@ -459,7 +457,7 @@ async def approve_task(
 async def reject_task(
     task_id: str,
     body: TaskApprovalRequest,
-    auth_operator: Annotated[str, Depends(require_operator_auth)],
+    auth_operator: Annotated[OperatorContext, Depends(require_operator_auth)],
     task_repo: Annotated[TaskRepository, Depends(get_task_repo)],
     audit_repo: Annotated[AuditRepository, Depends(get_audit_repo)],
 ) -> TaskApprovalAck:
@@ -474,6 +472,7 @@ async def reject_task(
     task = await task_repo.get(task_id)
     if task is None:
         raise HTTPException(status_code=404, detail=f"Task {task_id!r} not found")
+    _check_task_org(task, auth_operator)
 
     # Reject is specifically an approval-gate action — only pending_approval tasks
     # can be rejected via this endpoint (executing → failed goes through /result).
@@ -497,7 +496,7 @@ async def reject_task(
     await audit_svc.emit(
         audit_repo,
         action=AuditAction.approval_denied,
-        actor_id=auth_operator,
+        actor_id=auth_operator.operator_id,
         actor_type="operator",
         resource_id=task_id,
         resource_type="task",
@@ -521,7 +520,7 @@ async def cancel_task(
     task_id: str,
     http_request: Request,
     body: TaskApprovalRequest,
-    auth_operator: Annotated[str, Depends(require_operator_auth)],
+    auth_operator: Annotated[OperatorContext, Depends(require_operator_auth)],
     task_repo: Annotated[TaskRepository, Depends(get_task_repo)],
     audit_repo: Annotated[AuditRepository, Depends(get_audit_repo)],
 ) -> TaskApprovalAck:
@@ -546,6 +545,7 @@ async def cancel_task(
     task = await task_repo.get(task_id)
     if task is None:
         raise HTTPException(status_code=404, detail=f"Task {task_id!r} not found")
+    _check_task_org(task, auth_operator)
 
     reason = body.reason or "Task cancelled by operator."
 
@@ -573,11 +573,11 @@ async def cancel_task(
         await audit_svc.emit(
             audit_repo,
             action=AuditAction.task_cancel_requested,
-            actor_id=auth_operator,
+            actor_id=auth_operator.operator_id,
             actor_type="operator",
             resource_id=task_id,
             resource_type="task",
-            description=f"Cancellation requested for task '{task.task_type}' by {auth_operator}: {reason}",
+            description=f"Cancellation requested for task '{task.task_type}' by {auth_operator.operator_id}: {reason}",
             correlation_id=task_id,
             metadata={
                 "task_type": task.task_type,
@@ -613,11 +613,11 @@ async def cancel_task(
     await audit_svc.emit(
         audit_repo,
         action=AuditAction.task_cancelled,
-        actor_id=auth_operator,
+        actor_id=auth_operator.operator_id,
         actor_type="operator",
         resource_id=task_id,
         resource_type="task",
-        description=f"Task '{task.task_type}' cancelled by {auth_operator}: {reason}",
+        description=f"Task '{task.task_type}' cancelled by {auth_operator.operator_id}: {reason}",
         correlation_id=task_id,
         metadata={
             "task_type": task.task_type,
@@ -932,7 +932,7 @@ async def retry_task(
     task_id: str,
     http_request: Request,
     body: TaskApprovalRequest,
-    auth_operator: Annotated[str, Depends(require_operator_auth)],
+    auth_operator: Annotated[OperatorContext, Depends(require_operator_auth)],
     task_repo: Annotated[TaskRepository, Depends(get_task_repo)],
     audit_repo: Annotated[AuditRepository, Depends(get_audit_repo)],
 ) -> Task:
@@ -971,6 +971,7 @@ async def retry_task(
     task = await task_repo.get(task_id)
     if task is None:
         raise HTTPException(status_code=404, detail=f"Task {task_id!r} not found")
+    _check_task_org(task, auth_operator)
 
     if task.status != TaskStatus.failed:
         raise HTTPException(
@@ -1001,14 +1002,14 @@ async def retry_task(
             },
         )
 
-    description = f"Task '{task.task_type}' manually requeued by operator {auth_operator}"
+    description = f"Task '{task.task_type}' manually requeued by operator {auth_operator.operator_id}"
     if body.reason:
         description += f": {body.reason}"
 
     await audit_svc.emit(
         audit_repo,
         action=AuditAction.task_manually_retried,
-        actor_id=auth_operator,
+        actor_id=auth_operator.operator_id,
         actor_type="operator",
         resource_id=task_id,
         resource_type="task",

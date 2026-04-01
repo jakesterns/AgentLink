@@ -47,6 +47,14 @@ class Settings(BaseSettings):
     # Runtime environment.
     api_env: str = "development"
 
+    # Auth posture for read endpoints (Phase 4).
+    # When True (production default): all resource list/detail endpoints require
+    # a valid operator JWT.  Unauthenticated requests receive 401.
+    # When False (demo mode): list/detail endpoints are publicly readable,
+    # but org-scoping still applies when a token IS provided.
+    # Set REQUIRE_AUTH_FOR_READS=false in .env for open demo setups.
+    require_auth_for_reads: bool = True
+
     # Database (Milestone 3)
     # asyncpg driver for Postgres, aiosqlite for SQLite (tests).
     # Postgres format: postgresql+asyncpg://user:pass@host:5432/dbname

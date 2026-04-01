@@ -15,7 +15,7 @@ import { useState, useEffect, FormEvent } from "react";
 import { useOperatorSession } from "../../../hooks/useOperatorSession";
 
 export default function OperatorLoginPage() {
-  const { isLoggedIn, operatorId, loginLoading, loginError, login, logout } =
+  const { isLoggedIn, operatorId, orgId, role, loginLoading, loginError, login, logout } =
     useOperatorSession();
 
   const [operatorIdInput, setOperatorIdInput] = useState("");
@@ -44,7 +44,10 @@ export default function OperatorLoginPage() {
     return (
       <main style={{ maxWidth: "480px", margin: "0 auto", padding: "4rem 2rem", textAlign: "center" }}>
         <p style={{ color: "var(--muted)" }}>
-          Logged in as <strong>{operatorId}</strong>. Redirecting…
+          Logged in as <strong>{operatorId}</strong>
+          {orgId && <> in <strong>{orgId}</strong></>}
+          {role && <> ({role})</>}
+          . Redirecting…
         </p>
       </main>
     );

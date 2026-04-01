@@ -150,6 +150,36 @@ export enum AuditAction {
   NodeDisconnected = "node_disconnected",
   InviteSent = "invite_sent",
   InviteAccepted = "invite_accepted",
+  InviteRevoked = "invite_revoked",
+  InviteFailed = "invite_failed",
+  MemberAdded = "member_added",
+  MemberRemoved = "member_removed",
+  MemberRoleChanged = "member_role_changed",
+  OrgCreated = "org_created",
+  TrustLinkCreated = "trust_link_created",
+  TrustLinkRevoked = "trust_link_revoked",
+}
+
+/** Organization membership roles — ordered by privilege level. */
+export enum OrgRole {
+  Owner = "owner",
+  Admin = "admin",
+  Operator = "operator",
+  Viewer = "viewer",
+}
+
+/** Lifecycle states for organization invitations. */
+export enum InviteStatus {
+  Pending = "pending",
+  Accepted = "accepted",
+  Revoked = "revoked",
+  Expired = "expired",
+}
+
+/** Lifecycle states for peer trust links. */
+export enum TrustLinkStatus {
+  Active = "active",
+  Revoked = "revoked",
 }
 
 /** Structured categories of capabilities a node or agent can declare. */

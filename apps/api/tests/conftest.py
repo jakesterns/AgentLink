@@ -32,7 +32,13 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 
 from app.connection_manager import ConnectionManager
 from app.database import Base, get_db
+from app.settings import settings
 from main import app
+
+# Default to demo mode for tests so existing unauthenticated test flows continue
+# to pass.  Tests that need to validate auth-required behavior should override
+# this per-test via `settings.require_auth_for_reads = True`.
+settings.require_auth_for_reads = False
 
 # Use in-memory SQLite for all tests.
 # Each test gets a fresh engine + schema.
