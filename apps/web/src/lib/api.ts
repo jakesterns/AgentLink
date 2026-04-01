@@ -418,7 +418,7 @@ export async function rejectTask(
 export async function operatorLogin(
   operatorId: string,
   apiKey: string
-): Promise<{ operator_id: string; token: string; expires_at: string }> {
+): Promise<{ operator_id: string; token: string; expires_at: string; org_id: string; role: string }> {
   const res = await fetch(`${API_URL}/operator/login`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
