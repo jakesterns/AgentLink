@@ -84,7 +84,7 @@ jobs:
       # the actual coverage numbers.
 
       - name: Upload web coverage
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         if: always()
         with:
           name: web-coverage
@@ -92,7 +92,7 @@ jobs:
           if-no-files-found: warn
 
       - name: Upload node coverage
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         if: always()
         with:
           name: node-coverage
@@ -100,7 +100,7 @@ jobs:
           if-no-files-found: warn
 
       - name: Upload API coverage
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         if: always()
         with:
           name: api-coverage
