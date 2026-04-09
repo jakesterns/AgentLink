@@ -5,7 +5,7 @@
 
 # Web framework
 fastapi==0.115.6
-uvicorn[standard]==0.32.1
+uvicorn[standard]==0.42.0
 
 # Data validation + settings
 pydantic==2.10.4
