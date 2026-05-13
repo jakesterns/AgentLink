@@ -20,16 +20,16 @@
     "@agentlink/utils": "workspace:*",
     "@agentlink/adapter-openclaw": "workspace:*",
     "@agentlink/adapter-generic-rest": "workspace:*",
-    "ws": "^8.18.0"
+    "ws": "^8.20.1"
   },
   "devDependencies": {
-    "typescript": "^5.7.3",
-    "@types/node": "^22.10.0",
+    "typescript": "^6.0.3",
+    "@types/node": "^25.7.0",
     "@types/ws": "^8.5.13",
     "ts-node": "^10.9.2",
     "rimraf": "^6.0.1",
-    "vitest": "^2.1.0",
-    "vite-tsconfig-paths": "^5.1.0",
-    "@vitest/coverage-v8": "^2.1.0"
+    "vitest": "^4.1.6",
+    "vite-tsconfig-paths": "^6.1.1",
+    "@vitest/coverage-v8": "^4.1.6"
   }
 }
