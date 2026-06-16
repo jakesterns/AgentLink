@@ -12,7 +12,7 @@ pydantic==2.10.4
 pydantic-settings==2.7.0
 
 # JWT authentication (Milestone 2)
-PyJWT==2.10.1
+PyJWT==2.13.0
 
 # Database (Milestone 3)
 sqlalchemy==2.0.36
